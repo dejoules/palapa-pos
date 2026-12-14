@@ -462,12 +462,23 @@ $$;
 
 create or replace function fn_kode_modal(p_nilai numeric) returns text
 language plpgsql stable set search_path = public as $$
-declare v_huruf text; v_digits text; v_out text := ''; v_d int; i int;
+declare
+  v_huruf text;
+  v_ribuan bigint;
+  v_digits text;
+  v_out text := '';
+  v_d int;
+  i int;
 begin
   if p_nilai is null then return null; end if;
   select huruf into v_huruf from pengaturan_kode_modal where id = 1;
   v_huruf := coalesce(v_huruf, 'ABCDEFGHIJ');
-  v_digits := trunc(p_nilai)::bigint::text;
+  v_ribuan := trunc((p_nilai + 499) / 1000)::bigint;
+  if v_ribuan <= 0 and p_nilai > 0 then v_ribuan := 1; end if;
+  v_digits := v_ribuan::text;
+  while length(v_digits) > 3 and right(v_digits, 1) = '0' loop
+    v_digits := left(v_digits, length(v_digits) - 1);
+  end loop;
   for i in 1..length(v_digits) loop
     v_d := substr(v_digits, i, 1)::int;
     v_out := v_out || substr(v_huruf, case when v_d = 0 then 10 else v_d end, 1);

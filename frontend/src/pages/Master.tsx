@@ -1,7 +1,7 @@
-import { useState } from "react";
+﻿import { useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Pencil, Plus } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Pencil, Plus, Search } from "lucide-react";
 import { apiPatch, apiPost, errMsg } from "@/lib/api";
 import { useCabang } from "@/lib/session";
 import { useMaster } from "@/lib/hooks";
@@ -24,7 +24,7 @@ const NONE = "__none__";
 const CONFIG: Record<string, { title: string; owner?: boolean; fields: Field[] }> = {
   cabang: { title: "Cabang", owner: true, fields: [{ key: "kode_cabang", label: "Kode (2-3 huruf)" }, { key: "nama_cabang", label: "Nama" }, { key: "alamat_cabang", label: "Alamat" }, { key: "wa_cabang", label: "WA" }, { key: "email_cabang", label: "Email", table: false }] },
   kategori: { title: "Kategori", fields: [{ key: "kode", label: "Kode" }, { key: "nama", label: "Nama" }, { key: "is_nota_besar", label: "Arahkan ke Nota Besar", type: "bool" }] },
-  merk: { title: "Merk", fields: [{ key: "nama_merk", label: "Nama Merk" }, { key: "kode_merk", label: "Kode (3-4 huruf)" }] },
+  merk: { title: "Merk", fields: [{ key: "nama_merk", label: "Nama Merk" }, { key: "kode_merk", label: "Kode (2-4 huruf)" }] },
   tipe: { title: "Tipe Barang", fields: [
     { key: "kategori_id", label: "Kategori", type: "ref", ref: "kategori", refLabel: (r) => `${r.kode} · ${r.nama}` },
     { key: "merk_id", label: "Merk", type: "ref", ref: "merk", refLabel: (r) => String(r.nama_merk) },
@@ -104,7 +104,7 @@ function Editor({ entity, row, onClose }: { entity: string; row: Row | null | "n
               </>}
             </div>
           ))}
-          <div className="flex items-center gap-2 sm:col-span-2"><Checkbox checked={!!f.aktif} onCheckedChange={(c) => setF({ ...f, aktif: !!c })} data-testid="master-field-aktif" /><Label>Aktif</Label></div>
+          <div className="flex items-center gap-2 sm:col-span-2"><Checkbox checked={!!f.aktif} onCheckedChange={(c) => setF({ ...f, [x.key]: !!c })} data-testid="master-field-aktif" /><Label>Aktif</Label></div>
           {lockedMode && isOwner && (
             <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs sm:col-span-2">
               Migrasi mode (Owner + PIN):
@@ -130,25 +130,91 @@ export default function Master() {
   const { can, isOwner, canHpp } = useCabang();
   const [entity, setEntity] = useState("tipe");
   const [edit, setEdit] = useState<Row | null | "new">(null);
+  const [sort, setSort] = useState<{ key: string; dir: "asc" | "desc" } | null>(null);
+  const [q, setQ] = useState("");
   const cfg = CONFIG[entity];
   const rows = useMaster<Row>(entity, true);
-  const refs: Record<string, Row[]> = { kategori: useMaster<Row>("kategori").data ?? [], merk: useMaster<Row>("merk").data ?? [], cabang: useMaster<Row>("cabang").data ?? [] };
+  const katRows = useMaster<Row>("kategori").data ?? [];
+  const merkRows = useMaster<Row>("merk").data ?? [];
+  const cabRows = useMaster<Row>("cabang").data ?? [];
+  const refs = useMemo<Record<string, Row[]>>(() => ({ kategori: katRows, merk: merkRows, cabang: cabRows }), [katRows, merkRows, cabRows]);
   const writable = cfg.owner ? isOwner : entity === "pelanggan" ? can("pos") : can("master_data");
-  const cols = cfg.fields.filter((x) => x.table !== false && (!x.hpp || canHpp));
+  const cols = useMemo(() => cfg.fields.filter((x) => x.table !== false && (!x.hpp || canHpp)), [cfg.fields, canHpp]);
+
+  const toggleSort = (key: string) =>
+    setSort((prev) => (!prev || prev.key !== key ? { key, dir: "asc" } : prev.dir === "asc" ? { key, dir: "desc" } : null));
+
+  const visibleRows = useMemo(() => {
+    let list = [...(rows.data ?? [])];
+    const term = q.trim().toLowerCase();
+    if (term) {
+      list = list.filter((r) =>
+        cols.some((x) => cell(x, r, refs).toLowerCase().includes(term)) ||
+        (r.aktif ? "aktif" : "nonaktif").includes(term) ||
+        (entity === "tipe" && String(r.mode_pelacakan ?? "").toLowerCase().includes(term))
+      );
+    }
+    if (sort) {
+      const col = cols.find((x) => x.key === sort.key);
+      const dir = sort.dir === "asc" ? 1 : -1;
+      list.sort((a, b) => {
+        if (sort.key === "aktif") return (a.aktif === b.aktif ? 0 : a.aktif ? -1 : 1) * dir;
+        if (col?.type === "money" || col?.type === "number") {
+          const na = a[sort.key] == null ? -Infinity : Number(a[sort.key]);
+          const nb = b[sort.key] == null ? -Infinity : Number(b[sort.key]);
+          return (na - nb) * dir;
+        }
+        if (col?.type === "bool") return ((a[sort.key] ? 1 : 0) - (b[sort.key] ? 1 : 0)) * dir;
+        const sa = col ? cell(col, a, refs) : String(a[sort.key] ?? "");
+        const sb = col ? cell(col, b, refs) : String(b[sort.key] ?? "");
+        return sa.localeCompare(sb, "id", { numeric: true, sensitivity: "base" }) * dir;
+      });
+    }
+    return list;
+  }, [rows.data, q, sort, cols, refs, entity]);
+
   return (
     <div>
       <PageHeader title="Master Data" desc="Data yang sudah dipakai transaksi tidak dihapus — cukup nonaktifkan.">
         {writable && <Button onClick={() => setEdit("new")} data-testid="master-add"><Plus className="size-4" /> Tambah {cfg.title}</Button>}
       </PageHeader>
-      <Tabs value={entity} onValueChange={(v) => setEntity(String(v))}>
-        <TabsList className="mb-4 h-auto flex-wrap">{Object.entries(CONFIG).map(([k, c]) => <TabsTrigger key={k} value={k} data-testid={`master-tab-${k}`}>{c.title}</TabsTrigger>)}</TabsList>
+      <Tabs value={entity} onValueChange={(v) => { setEntity(String(v)); setSort(null); setQ(""); }}>
+        <TabsList className="mb-3 h-auto flex-wrap">{Object.entries(CONFIG).map(([k, c]) => <TabsTrigger key={k} value={k} data-testid={`master-tab-${k}`}>{c.title}</TabsTrigger>)}</TabsList>
       </Tabs>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="relative w-full max-w-xs">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Cari ${cfg.title.toLowerCase()}…`} className="pl-8" />
+        </div>
+        {rows.data && <span className="text-xs text-muted-foreground">Menampilkan {visibleRows.length} dari {rows.data.length} data</span>}
+      </div>
       <div className="rounded-lg border bg-card">
         <Table>
-          <TableHeader><TableRow>{cols.map((x) => <TableHead key={x.key}>{x.label}</TableHead>)}<TableHead>Status</TableHead><TableHead /></TableRow></TableHeader>
+          <TableHeader>
+            <TableRow>
+              {cols.map((x) => (
+                <TableHead key={x.key}>
+                  <button type="button" onClick={() => toggleSort(x.key)} className="inline-flex items-center gap-1 font-medium hover:text-foreground">
+                    {x.label}
+                    {sort?.key === x.key ? (sort.dir === "asc" ? <ArrowUp className="size-3.5" /> : <ArrowDown className="size-3.5" />) : <ArrowUpDown className="size-3.5 opacity-40" />}
+                  </button>
+                </TableHead>
+              ))}
+              <TableHead>
+                <button type="button" onClick={() => toggleSort("aktif")} className="inline-flex items-center gap-1 font-medium hover:text-foreground">
+                  Status
+                  {sort?.key === "aktif" ? (sort.dir === "asc" ? <ArrowUp className="size-3.5" /> : <ArrowDown className="size-3.5" />) : <ArrowUpDown className="size-3.5 opacity-40" />}
+                </button>
+              </TableHead>
+              <TableHead />
+            </TableRow>
+          </TableHeader>
           <TableBody data-testid="master-table">
             {rows.isError && <TableRow><TableCell colSpan={cols.length + 2} className="text-destructive">{errMsg(rows.error)}</TableCell></TableRow>}
-            {rows.data?.map((r) => (
+            {!rows.isLoading && !rows.isError && visibleRows.length === 0 && (
+              <TableRow><TableCell colSpan={cols.length + 2} className="py-6 text-center text-sm text-muted-foreground">Tidak ada data yang cocok.</TableCell></TableRow>
+            )}
+            {visibleRows.map((r) => (
               <TableRow key={r.id} className={r.aktif ? "" : "opacity-50"} data-testid={`master-row-${r.id}`}>
                 {cols.map((x) => <TableCell key={x.key} className={x.key.startsWith("kode") ? "font-mono text-xs" : "text-sm"}>{cell(x, r, refs)}</TableCell>)}
                 <TableCell><div className="flex gap-1"><Pill tone={r.aktif ? "Ready" : "Dibatalkan"}>{r.aktif ? "Aktif" : "Nonaktif"}</Pill>{entity === "tipe" && <Pill>{String(r.mode_pelacakan)}</Pill>}</div></TableCell>
