@@ -44,7 +44,7 @@ create table if not exists master_kategori (
 create table if not exists master_merk (
   id uuid primary key default gen_random_uuid(),
   nama_merk text not null unique,
-  kode_merk text not null unique check (kode_merk ~ '^[A-Z]{3,4}$'),
+  kode_merk text not null unique check (kode_merk ~ '^[A-Z]{2,4}$'),
   aktif boolean not null default true,
   created_at timestamptz not null default now()
 );
