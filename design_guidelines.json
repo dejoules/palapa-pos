@@ -1,0 +1,187 @@
+{
+  "name": "Palapa POS & Stock",
+  "description": "Hybrid retail POS and multi-branch warehouse inventory for electronics retailer Palapa Elektronik Salatiga; cashier desktop PC and sales mobile phones.",
+  "build_now": "Choose the smallest useful set of features from the user's scope that delivers the fastest aha moment through a complete core workflow, honoring explicit user priorities.",
+  "tokens": {
+    "colors": {
+      "primary": "#047857",
+      "on-primary": "#ffffff",
+      "primary-container": "#ecfdf5",
+      "on-primary-container": "#064e3b",
+      "background": "#f8fafc",
+      "surface": "#ffffff",
+      "surface-container": "#f1f5f9",
+      "on-surface": "#0f172a",
+      "on-surface-variant": "#475569",
+      "outline": "#64748b",
+      "outline-variant": "#e2e8f0",
+      "error": "#b91c1c",
+      "on-error": "#ffffff",
+      "error-container": "#fef2f2",
+      "on-error-container": "#991b1b",
+      "success-container": "#ecfdf5",
+      "on-success-container": "#065f46",
+      "warning-container": "#fffbeb",
+      "on-warning-container": "#92400e",
+      "info-container": "#eff6ff",
+      "on-info-container": "#1e40af",
+      "chart-1": "#047857",
+      "chart-2": "#0284c7",
+      "chart-3": "#d97706",
+      "chart-4": "#6366f1"
+    },
+    "typography": {
+      "headline-lg": {
+        "fontFamily": "Plus Jakarta Sans",
+        "fontSize": "24px",
+        "fontWeight": 600,
+        "lineHeight": 1.25
+      },
+      "headline-md": {
+        "fontFamily": "Plus Jakarta Sans",
+        "fontSize": "18px",
+        "fontWeight": 600,
+        "lineHeight": 1.35
+      },
+      "body-md": {
+        "fontFamily": "Plus Jakarta Sans",
+        "fontSize": "14px",
+        "fontWeight": 400,
+        "lineHeight": 1.5
+      },
+      "label-lg": {
+        "fontFamily": "Plus Jakarta Sans",
+        "fontSize": "14px",
+        "fontWeight": 500,
+        "lineHeight": 1.4
+      },
+      "label-md": {
+        "fontFamily": "Plus Jakarta Sans",
+        "fontSize": "12px",
+        "fontWeight": 500,
+        "lineHeight": 1.4
+      },
+      "number-lg": {
+        "fontFamily": "Plus Jakarta Sans",
+        "fontSize": "28px",
+        "fontWeight": 600,
+        "lineHeight": 1.2,
+        "fontFeature": "tnum"
+      }
+    },
+    "rounded": {
+      "sm": "4px",
+      "md": "8px",
+      "lg": "12px",
+      "full": "9999px"
+    },
+    "spacing": {
+      "base": "4px",
+      "sm": "8px",
+      "md": "16px",
+      "lg": "24px",
+      "xl": "32px",
+      "control": "36px",
+      "row": "44px",
+      "content-max": "1280px"
+    },
+    "components": {
+      "button-primary": {
+        "backgroundColor": "{colors.primary}",
+        "textColor": "{colors.on-primary}",
+        "rounded": "{rounded.md}",
+        "height": "{spacing.control}"
+      },
+      "button-secondary": {
+        "backgroundColor": "{colors.surface}",
+        "textColor": "{colors.on-surface}",
+        "rounded": "{rounded.md}",
+        "height": "{spacing.control}"
+      },
+      "input": {
+        "backgroundColor": "{colors.surface}",
+        "textColor": "{colors.on-surface}",
+        "rounded": "{rounded.md}",
+        "height": "{spacing.control}"
+      },
+      "nav-item-active": {
+        "backgroundColor": "{colors.primary-container}",
+        "textColor": "{colors.on-primary-container}",
+        "rounded": "{rounded.md}"
+      },
+      "table-header": {
+        "backgroundColor": "{colors.surface-container}",
+        "textColor": "{colors.on-surface-variant}",
+        "height": "40px"
+      },
+      "table-row": {
+        "backgroundColor": "{colors.surface}",
+        "textColor": "{colors.on-surface}",
+        "height": "{spacing.row}"
+      },
+      "badge-status": {
+        "backgroundColor": "{colors.success-container}",
+        "textColor": "{colors.on-success-container}",
+        "rounded": "{rounded.full}"
+      }
+    }
+  },
+  "guidelines": {
+    "overview": [
+      "Category: Retail & Logistics; sub-category: Multi-branch Consumer Electronics Store & Hybrid Warehouse.",
+      "Users and usage: Cashiers on desktop PCs (keyboard + barcode scanner first, rapid transactions), sales staff on Android phones (checking stock and creating warehouse pick requests), warehouse staff picking stock, and Store Owner reviewing daily close-of-books (Tutup Buku) and approving overrides via 6-digit PIN.",
+      "What suits it: High data density, instant barcode input autofocus, dedicated continuous form LX-310 and 58/80mm thermal receipt previews, sticky branch switcher (Toko Lama / Toko Baru), bilingual electronics terminology (IDR currency, WIB / Asia/Jakarta timezone).",
+      "Concept: Continuous ledger docket and barcode tracking strip (clean green-tinted operational ledger with monospaced Code-128 barcode badges, distinct tracking mode badges: Unit Barcode, Qty Roll/Pcs, Untracked, and perforated receipt slips). Brand moment: Sign-in panel with the text wordmark 'PALAPA ELEKTRONIK SALATIGA' accompanied by 3 distinct operational dots (red, yellow, blue) and quick branch access selector.",
+      "User choices: Indonesian UI language; responsive for cashier PC and sales phone; text logo 'PALAPA ELEKTRONIK SALATIGA' (3 dots motif placeholder for future image upload); Asia/Jakarta timezone; multi-branch (Toko Lama, Toko Baru); 3 tracking modes.",
+      "This design is deliberate: its fonts, colours, flat surfaces, spacing and calm motion take precedence over generic visual defaults."
+    ],
+    "colors": [
+      "Emerald green (#047857) drawn from Indonesian commercial cashier ledgers and trust, paired with Slate cool neutral grey (#0f172a / #f8fafc) for crisp contrast on scanner displays.",
+      "The primary marks the main action, the selected item, links and focus; everything else stays neutral.",
+      "Statuses: Ready (success: emerald), Di Gudang / Di Ambil (info: sky), Booked / Antar (warning: amber), Buka Segel / BS (warning: amber), Habis / Deactivated (error: rose), Selesai / Lunas (success: emerald). Each shows its Indonesian label in a pill of its container colour with on-container text, or beside a dot."
+    ],
+    "typography": [
+      "Plus Jakarta Sans from Google Fonts at 400, 500 and 600 for all work screens: clean Indonesian-crafted contemporary sans-serif with exceptional legibility on desktop displays and mobile phone screens. Code tags and Barcode IDs use JetBrains Mono.",
+      "Labels 12px in on-surface-variant, the smallest size used. Amounts (Rp ...), counts, dates (WIB), and phone numbers in tabular figures, upright and right-aligned in tables; Barcodes, SKU codes, and Sales Codes left-aligned. Indonesian sentence case."
+    ],
+    "layout": [
+      "Navigation: Persistent collapsible sidebar on desktop and bottom navigation bar on mobile (Kasir, Stok, Ambil Barang, Tutup Buku, Pengaturan), with a prominent Branch Switcher in the top bar (Toko Lama / Toko Baru).",
+      "Content up to 1280px with 24px gutters; POS screen uses a split 60/40 screen layout on desktop (scanner + item finder on left, active cart + split payment drawer on right); 4px spacing grid, 44px table rows, 16px card padding.",
+      "Breakpoints: desktop from 1024px; tablet 768 to 1023px; phone below 768px with sticky bottom transaction bar, single-column cart/stock views, 44px touch targets and horizontal swipe filters."
+    ],
+    "elevation_and_depth": [
+      "Flat: cards and tables have a 1px outline-variant border; one soft shadow only for menus, popovers, and override PIN dialogs."
+    ],
+    "shapes": [
+      "8px corners on buttons, inputs and cards; 12px on modal dialogs; fully round for tracking mode and stock status pills."
+    ],
+    "components": [
+      "States: hover tints the surface, focus shows a 2px primary ring, disabled is dimmed, and a working button shows a spinner.",
+      "Names (product descriptions, customer names, brands) show in full and wrap to two lines; Barcodes, Unit IDs, and Rupiah amounts stay on one line.",
+      "Tables: numbers and their header share one right edge; the header row spans the table and stays visible while scrolling; 1px row dividers; most urgent first.",
+      "Status pills fit their word on one line rather than a fixed width.",
+      "Inputs have a visible label above; barcode scanner search fields have an automatic focus lock with shortcut key indication (F2 or '/'); errors sit under the field.",
+      "Filter bars hold search and branch/category selectors; stock view includes quick-toggle chips for [Semua, Unit Barcode, Roll/Pcs, Non-Track].",
+      "Key numbers: one bordered row, label above the value, no icon circles or sparklines.",
+      "Charts: simple vertical bar charts for daily gross sales and payment method distribution.",
+      "Signature: 1. Barcode Scanner Entry Strip with live audio/visual beep state and tracking-mode chip; 2. LX-310 Continuous Form / Thermal Receipt dual-preview drawer with print commands; 3. Owner 6-digit PIN override keypad modal for sensitive HPP views and discount overrides."
+    ],
+    "dos_and_donts": [
+      "Do: autofocus barcode scanner input upon opening POS; provide keyboard shortcuts (F2 = Scan, F4 = Bayar, F8 = Simpan/Draft); clearly display HPP capital-code deciphering only when user has can_view_hpp permission; ensure Tutup Buku balances (Kas Masuk, Kas Keluar, Selisih) match RA/CI/PO formulas.",
+      "Don't: use slow heavy animations on the POS cashier counter; don't hide payment method split buttons behind sub-menus; don't lose scanned cart items on branch switch without user confirmation dialog; don't show raw HPP numbers to general sales staff without Owner PIN override."
+    ]
+  },
+  "screens": [
+    "In build order; screen 1 is what the main user sees after signing in.",
+    "1. `/pos` Kasir POS: Cashiers & Sales; answers \"Ada transaksi baru apa sekarang?\"; live barcode scanner auto-input, cart grid (item, mode badge, serial/unit barcode, sales code 1 & 2, qty, harga, antar/BS switch), subtotal, split payment (Tunai, Transfer, QRIS, Tempo), kembalian calculator; main action 'Proses Transaksi & Cetak Nota'.",
+    "2. `/stock` Manajemen Stok Hybrid: Inventory & Sales; answers \"Di mana posisi unit barang dan berapa sisa stok per cabang?\"; filter cabang, tab mode (Unit Barcode / Roll Pcs / Non-Track), filter status (Ready / Di Gudang / Booked / BS), table daftar unit barcode (SKU, Nama, Serial, Lokasi Rak, Status), bulk stock-in button, dialog Buka Segel Roll; main action 'Tambah Stok Masuk (Bulk In)'.",
+    "3. `/pick-list` Daftar Ambil Barang: Warehouse & Sales staff; answers \"Barang apa yang perlu diambil dari gudang untuk toko atau pesanan antar?\"; active pick tickets list, lock ticket button, checklist scan unit barcode verification, partial receive confirmation at store counter; main action 'Kunci & Proses Ambil Barang'.",
+    "4. `/closing` Tutup Buku Harian: Kasir & Owner; answers \"Berapa omzet hari ini dan apakah uang kas di laci klop?\"; register shift selector, modal awal (RA), total penjualan tunai & non-tunai (CI), pengeluaran kas operasional (PO), hitung fisik kas vs sistem, input catatan selisih kas; main action 'Kunci & Tutup Buku Shift'.",
+    "5. `/master` Data Master: Store Admin & Owner; answers \"Bagaimana mengelola cabang, merk, tipe barang, supplier, dan kode modal?\"; tabs for Cabang (Toko Lama, Toko Baru), Merk & Kode, Tipe Barang & Tracking Mode, Lokasi Fisik/Gudang Bersama, Metode Bayar, Ongkir/Layanan, dan Pengaturan Huruf Kode Modal (HPP cipher); main action 'Tambah Data Baru'.",
+    "6. `/users` Manajemen Pengguna & Otoritas: Store Owner; answers \"Siapa saja staf yang aktif dan apa hak aksesnya?\"; staff list (Role: Owner, Admin, Kasir, Sales), branch assignment, toggle can_view_hpp, toggle aktif/nonaktif, reset 6-digit Owner PIN modal; main action 'Tambah Pengguna Baru'."
+  ],
+  "first_run": [
+    "Demo data: 2 branches ('Toko Lama - Jl. Pemuda', 'Toko Baru - Jl. Jend Sudirman') plus 'Gudang Pusat Salatiga'; 8 brands (Polytron, Sharp, LG, Samsung, Panasonic, Miyako, Rinnai, Philips) with 2-letter codes; 15 hybrid catalog items across Unit Barcode (LED TV 43\", Kulkas 2 Pintu, Mesin Cuci), Qty Roll/Pcs (Kabel NYM 2x1.5 Roll 50m, Selang Gas Meteran, Pipa AC 1/4x3/8 Roll), Non-Track (Baterai AA, Jasa Pasang Bracket TV, Ongkos Kirim Dalam Kota); 25 unit barcode instances with physical locations (Rak A1, Gudang Utama Lt 2, Display Toko); sample daily close ledger matching IDR currency; 4 staff users (Owner Pak Hendra, Admin Bu Dewi, Kasir Joko, Sales Rian); plainly fictional Indonesian names and addresses in Salatiga.",
+    "The sign-in page shows the brand moment with 'PALAPA ELEKTRONIK SALATIGA', 3 color dots badge, branch selector, and role preview credentials for fast evaluation."
+  ]
+}

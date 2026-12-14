@@ -1,0 +1,149 @@
+from fastapi import APIRouter, Depends, HTTPException
+
+from lib import supa
+from lib.auth import allowed_cabang, assert_cabang, current_member, has_perm, pin_ok, require_perm, strip_hpp
+from models.schemas import AmbilBuatIn, AmbilTerimaIn, BukaSegelIn, LabelIn, PindahGudangIn, StokMasukIn
+
+router = APIRouter()
+
+UNIT_SELECT = "*,lokasi:master_lokasi!inner(nama_lokasi,jenis),supplier:master_supplier(nama_supplier,perjanjian_retur)"
+QTY_SELECT = ("*,lokasi:master_lokasi!inner(nama_lokasi,jenis),"
+              "tipe:master_tipe(seri_barang,keterangan_spek,hpp_pl_terbaru,harga_jual_acuan,merk:master_merk(nama_merk),kategori:master_kategori(kode))")
+
+
+def _is_kasir(m: dict) -> bool:
+    return m["role"] == "Kasir / Sales"
+
+
+def _q_or(q: str) -> str:
+    q = q.replace(",", " ").replace("(", " ").replace(")", " ").strip()
+    return f"(no_stok.ilike.*{q}*,seri_barang.ilike.*{q}*,merk_nama.ilike.*{q}*,no_seri_garansi.ilike.*{q}*)"
+
+
+@router.get("/stok/unit")
+async def list_unit(cabang_id: str, status: str = "aktif", jenis_lokasi: str = "", lokasi_id: str = "", q: str = "",
+                    tipe_id: str = "", m: dict = Depends(current_member)):
+    await assert_cabang(m, cabang_id)
+    p = {"select": UNIT_SELECT, "cabang_id": f"eq.{cabang_id}", "order": "tgl_masuk.asc", "limit": "1000"}
+    if _is_kasir(m):  # Kasir/Sales: hanya Ready di Toko cabangnya
+        status, jenis_lokasi = "Ready", "Toko"
+        p["kunci_dokumen"] = "is.null"
+    if status == "aktif":
+        p["status_stok"] = "not.in.(Terjual,\"Retur - Potong Nota\")"
+    elif status:
+        p["status_stok"] = f"eq.{status}"
+    if jenis_lokasi:
+        p["lokasi.jenis"] = f"eq.{jenis_lokasi}"
+    if lokasi_id:
+        p["lokasi_id"] = f"eq.{lokasi_id}"
+    if tipe_id:
+        p["tipe_id"] = f"eq.{tipe_id}"
+    if q:
+        p["or"] = _q_or(q)
+    return strip_hpp(m, await supa.select("stok_unit", p))
+
+
+@router.get("/stok/qty")
+async def list_qty(cabang_id: str, jenis_lokasi: str = "", m: dict = Depends(current_member)):
+    await assert_cabang(m, cabang_id)
+    p = {"select": QTY_SELECT, "cabang_id": f"eq.{cabang_id}", "order": "updated_at.desc"}
+    if _is_kasir(m):
+        jenis_lokasi = "Toko"
+    if jenis_lokasi:
+        p["lokasi.jenis"] = f"eq.{jenis_lokasi}"
+    rows = await supa.select("stok_qty", p)
+    for r in rows:
+        r["qty_bisa"] = r["qty_tersedia"] - r["qty_dialokasikan"]
+    return strip_hpp(m, rows)
+
+
+@router.get("/stok/cabang-lain")
+async def cabang_lain(q: str = "", m: dict = Depends(current_member)):
+    """Mode lihat saja: jumlah stok Ready di Toko per cabang lain (tanpa HPP/kode modal)."""
+    mine = set(await allowed_cabang(m))
+    cabang = {c["id"]: c for c in await supa.select("master_cabang", {"aktif": "eq.true"})}
+    others = [cid for cid in cabang if cid not in mine] if _is_kasir(m) else list(cabang)
+    if not others:
+        return []
+    p = {"select": "no_stok,merk_nama,seri_barang,keterangan_spek,warna,cabang_id,status_stok,lokasi:master_lokasi!inner(nama_lokasi,jenis)",
+         "cabang_id": supa.in_list(others), "status_stok": "in.(Ready,\"Di Gudang / Belum Siap Jual\")", "kunci_dokumen": "is.null",
+         "limit": "2000"}
+    if q:
+        p["or"] = _q_or(q)
+    units = await supa.select("stok_unit", p)
+    agg: dict = {}
+    for u in units:
+        key = (u["cabang_id"], u["merk_nama"], u["seri_barang"])
+        a = agg.setdefault(key, {"cabang": cabang[u["cabang_id"]]["nama_cabang"], "merk": u["merk_nama"], "seri": u["seri_barang"],
+                                 "spek": u["keterangan_spek"], "toko": 0, "gudang": 0})
+        a["toko" if u["lokasi"]["jenis"] == "Toko" else "gudang"] += 1
+    return sorted(agg.values(), key=lambda x: (x["cabang"], x["seri"]))
+
+
+@router.post("/stok/masuk")
+async def stok_masuk(body: StokMasukIn, m: dict = Depends(require_perm("stok_masuk"))):
+    await assert_cabang(m, body.cabang_id)
+    return await supa.rpc("rpc_stok_masuk", {"p_actor": m["id"], "p_data": body.model_dump()})
+
+
+@router.post("/stok/buka-segel")
+async def buka_segel(body: BukaSegelIn, m: dict = Depends(require_perm("stok_masuk"))):
+    return await supa.rpc("rpc_buka_segel", {"p_actor": m["id"], "p_data": body.model_dump()})
+
+
+@router.post("/stok/pindah-gudang")
+async def pindah_gudang(body: PindahGudangIn, m: dict = Depends(require_perm("stok_masuk"))):
+    return await supa.rpc("rpc_pindah_gudang", {"p_actor": m["id"], "p_ids": body.unit_ids, "p_lokasi": body.lokasi_tujuan_id})
+
+
+@router.post("/stok/label")
+async def cetak_label(body: LabelIn, m: dict = Depends(require_perm("cetak_label"))):
+    ok = await pin_ok(body.owner_pin)
+    await supa.rpc("rpc_cetak_label", {"p_actor": m["id"], "p_ids": body.ids, "p_pin_ok": ok, "p_alasan": body.alasan})
+    rows = await supa.select("stok_unit", {"select": "id,no_stok,merk_nama,seri_barang,warna,supplier_kode,kode_modal_unit,harga_jual,keterangan_spek",
+                                           "id": supa.in_list(body.ids), "order": "no_stok"})
+    return rows
+
+
+@router.get("/stok/ledger")
+async def ledger(cabang_id: str, m: dict = Depends(require_perm("stok_masuk"))):
+    await assert_cabang(m, cabang_id)
+    return await supa.select("inventory_ledger", {"cabang_id": f"eq.{cabang_id}", "order": "waktu.desc", "limit": "300"})
+
+
+# ---------------- Daftar Ambil Barang ----------------
+@router.get("/ambil")
+async def list_ambil(cabang_id: str, m: dict = Depends(require_perm("ambil_barang"))):
+    await assert_cabang(m, cabang_id)
+    return await supa.select("ambil_barang", {
+        "select": "*,items:ambil_barang_item(*,gudang:master_lokasi(nama_lokasi))",
+        "cabang_id": f"eq.{cabang_id}", "order": "created_at.desc", "limit": "100"})
+
+
+@router.get("/ambil/kandidat")
+async def kandidat_ambil(cabang_id: str, tipe_id: str, jumlah: int = 1, m: dict = Depends(require_perm("ambil_barang"))):
+    """Saran otomatis: unit gudang belum dialokasikan urut FIFO; unit Booked ditampilkan terpisah (tidak otomatis dicentang)."""
+    await assert_cabang(m, cabang_id)
+    base = {"select": UNIT_SELECT, "cabang_id": f"eq.{cabang_id}", "tipe_id": f"eq.{tipe_id}", "lokasi.jenis": "eq.Gudang",
+            "kunci_dokumen": "is.null", "order": "tgl_masuk.asc"}
+    fifo = await supa.select("stok_unit", {**base, "status_stok": "in.(\"Di Gudang / Belum Siap Jual\",Ready)", "limit": "200"})
+    booked = await supa.select("stok_unit", {**base, "status_stok": "eq.Booked / DP", "limit": "50"})
+    qty = await supa.select("stok_qty", {"select": QTY_SELECT, "cabang_id": f"eq.{cabang_id}", "tipe_id": f"eq.{tipe_id}", "lokasi.jenis": "eq.Gudang"})
+    for r in qty:
+        r["qty_bisa"] = r["qty_tersedia"] - r["qty_dialokasikan"]
+    for i, u in enumerate(fifo):
+        u["saran"] = i < jumlah
+    return strip_hpp(m, {"fifo": fifo, "booked": booked, "qty": qty})
+
+
+@router.post("/ambil")
+async def buat_ambil(body: AmbilBuatIn, m: dict = Depends(require_perm("ambil_barang"))):
+    await assert_cabang(m, body.cabang_id)
+    return await supa.rpc("rpc_ambil_buat", {"p_actor": m["id"], "p_data": body.model_dump()})
+
+
+@router.post("/ambil/{ambil_id}/terima")
+async def terima_ambil(ambil_id: str, body: AmbilTerimaIn, m: dict = Depends(require_perm("ambil_barang"))):
+    if not body.terima_ids and not body.batal_ids:
+        raise HTTPException(status_code=400, detail="Centang minimal 1 item")
+    return await supa.rpc("rpc_ambil_terima", {"p_actor": m["id"], "p_data": {"ambil_id": ambil_id, **body.model_dump()}})
