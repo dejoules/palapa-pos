@@ -233,6 +233,7 @@ create table if not exists stok_unit (
   booked_nama text,
   hpp_beli numeric(14,0) not null,
   kode_modal_unit text not null,
+  kode_modal_pl_cetak text,
   harga_jual numeric(14,0),
   is_display boolean not null default false,
   status_cetak text not null default 'Belum Dicetak' check (status_cetak in ('Belum Dicetak','Sudah Dicetak','Reprint Disetujui','Label Pengganti Ex-Service')),
@@ -249,6 +250,7 @@ create table if not exists stok_unit (
   created_by uuid,
   created_at timestamptz not null default now()
 );
+alter table stok_unit add column if not exists kode_modal_pl_cetak text;
 create index if not exists ix_unit_cabang_status on stok_unit (cabang_id, status_stok, lokasi_id);
 create index if not exists ix_unit_tipe_fifo on stok_unit (tipe_id, tgl_masuk);
 
@@ -604,6 +606,10 @@ declare
   v_cabang uuid := (p_data->>'cabang_id')::uuid;
   v_jumlah int := coalesce((p_data->>'jumlah')::int, 1);
   v_hpp numeric := nullif(p_data->>'hpp_beli','')::numeric;
+  v_tgl timestamptz := case
+    when nullif(p_data->>'tgl_masuk','') is not null then ((p_data->>'tgl_masuk')::date + time '12:00:00') at time zone 'Asia/Jakarta'
+    else now()
+  end;
   v_prefix text; v_no int; v_nostok text; v_ids text[] := '{}'; v_id uuid; v_status text; i int;
   v_qty stok_qty;
 begin
@@ -630,13 +636,13 @@ begin
       v_nostok := v_prefix || '-' || lpad(v_no::text, 3, '0') || '-' || s.kode_supplier;
       insert into stok_unit(no_stok, tipe_id, kategori_kode, merk_nama, kode_merk, seri_barang, keterangan_spek, warna,
         supplier_id, supplier_kode, cabang_id, lokasi_id, status_stok, hpp_beli, kode_modal_unit, harga_jual,
-        is_display, batch_uuid, created_by)
+        is_display, tgl_masuk, batch_uuid, created_by)
       values (v_nostok, t.id, t.kat_kode, t.nama_merk, t.kode_merk, t.seri_barang, t.keterangan_spek, nullif(p_data->>'warna',''),
         s.id, s.kode_supplier, v_cabang, l.id, v_status, v_hpp, fn_kode_modal(v_hpp), nullif(p_data->>'harga_jual','')::numeric,
-        coalesce((p_data->>'is_display')::boolean, false), v_uuid, p_actor)
+        coalesce((p_data->>'is_display')::boolean, false), v_tgl, v_uuid, p_actor)
       returning id into v_id;
-      insert into inventory_ledger(cabang_id, lokasi_id, tipe_id, stok_unit_id, no_stok, qty_delta, jenis, keterangan, user_id)
-        values (v_cabang, l.id, t.id, v_id, v_nostok, 1, 'STOK_MASUK', 'Stok masuk supplier ' || s.kode_supplier, p_actor);
+      insert into inventory_ledger(waktu, cabang_id, lokasi_id, tipe_id, stok_unit_id, no_stok, qty_delta, jenis, keterangan, user_id)
+        values (v_tgl, v_cabang, l.id, t.id, v_id, v_nostok, 1, 'STOK_MASUK', 'Stok masuk supplier ' || s.kode_supplier, p_actor);
       v_ids := v_ids || v_nostok;
     end loop;
   elsif t.mode_pelacakan = 'Qty' then
@@ -645,8 +651,8 @@ begin
     select * into v_qty from stok_qty where cabang_id = v_cabang and lokasi_id = l.id and tipe_id = t.id and satuan = t.satuan for update;
     update stok_qty set qty_tersedia = qty_tersedia + v_jumlah, updated_at = now() where id = v_qty.id;
     if v_hpp is not null then update master_tipe set hpp_pl_terbaru = v_hpp where id = t.id; end if;
-    insert into inventory_ledger(cabang_id, lokasi_id, tipe_id, qty_delta, jenis, keterangan, user_id)
-      values (v_cabang, l.id, t.id, v_jumlah, 'STOK_MASUK', 'Stok masuk ' || v_jumlah || ' ' || t.satuan, p_actor);
+    insert into inventory_ledger(waktu, cabang_id, lokasi_id, tipe_id, qty_delta, jenis, keterangan, user_id)
+      values (v_tgl, v_cabang, l.id, t.id, v_jumlah, 'STOK_MASUK', 'Stok masuk ' || v_jumlah || ' ' || t.satuan, p_actor);
   else
     raise exception 'Tipe Tidak Dilacak Stok tidak memerlukan stok masuk';
   end if;
@@ -839,17 +845,20 @@ end $$;
 -- =====================================================================
 create or replace function rpc_cetak_label(p_actor uuid, p_ids uuid[], p_pin_ok boolean, p_alasan text) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare su stok_unit; u app_users; v_out jsonb := '[]'::jsonb;
+declare su stok_unit; u app_users; v_out jsonb := '[]'::jsonb; v_pl_kode text;
 begin
   for su in select * from stok_unit where id = any(p_ids) order by no_stok for update loop
     u := fn_assert_actor(p_actor, su.cabang_id, array['Owner','Admin']);
-    if su.status_cetak = 'Sudah Dicetak' then
+    if su.status_cetak <> 'Belum Dicetak' then
       if not coalesce(p_pin_ok,false) or nullif(trim(p_alasan),'') is null then
         raise exception 'BUTUH_PIN_OWNER: Reprint label % wajib alasan + PIN Owner', su.no_stok;
       end if;
       insert into log_reprint(stok_unit_id, no_stok, alasan, disetujui_pin, user_id) values (su.id, su.no_stok, p_alasan, true, p_actor);
+      update stok_unit set status_cetak = 'Sudah Dicetak' where id = su.id;
+    else
+      select fn_kode_modal(mt.hpp_pl_terbaru) into v_pl_kode from master_tipe mt where mt.id = su.tipe_id;
+      update stok_unit set status_cetak = 'Sudah Dicetak', kode_modal_pl_cetak = v_pl_kode where id = su.id;
     end if;
-    update stok_unit set status_cetak = 'Sudah Dicetak' where id = su.id;
     v_out := v_out || jsonb_build_object('id', su.id, 'no_stok', su.no_stok);
   end loop;
   return jsonb_build_object('ok', true, 'labels', v_out);

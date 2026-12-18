@@ -100,7 +100,7 @@ async def pindah_gudang(body: PindahGudangIn, m: dict = Depends(require_perm("st
 async def cetak_label(body: LabelIn, m: dict = Depends(require_perm("cetak_label"))):
     ok = await pin_ok(body.owner_pin)
     await supa.rpc("rpc_cetak_label", {"p_actor": m["id"], "p_ids": body.ids, "p_pin_ok": ok, "p_alasan": body.alasan})
-    rows = await supa.select("stok_unit", {"select": "id,no_stok,merk_nama,seri_barang,warna,supplier_kode,kode_modal_unit,harga_jual,keterangan_spek",
+    rows = await supa.select("stok_unit", {"select": "id,no_stok,merk_nama,seri_barang,warna,supplier_kode,kode_modal_unit,kode_modal_pl_cetak,harga_jual,keterangan_spek",
                                            "id": supa.in_list(body.ids), "order": "no_stok"})
     return rows
 

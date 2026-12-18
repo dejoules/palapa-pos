@@ -50,6 +50,7 @@ class StokMasukIn(BaseModel):
     harga_jual: Optional[float] = None
     warna: Optional[str] = None
     is_display: bool = False
+    tgl_masuk: str | None = None
 
 
 class BukaSegelIn(BaseModel):

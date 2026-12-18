@@ -34,9 +34,19 @@ def _cfg(entity: str) -> dict:
 
 
 def kode_modal(huruf: str, nilai) -> str | None:
-    if nilai is None:
+    if nilai is None or nilai == "":
         return None
-    return "".join(huruf[9] if d == "0" else huruf[int(d) - 1] for d in str(int(float(nilai))))
+    from decimal import Decimal
+    d_val = Decimal(str(nilai))
+    if d_val <= 0:
+        return huruf[9]
+    ribuan = int((d_val + Decimal(499)) // Decimal(1000))
+    if ribuan <= 0:
+        ribuan = 1
+    digits = str(ribuan)
+    while len(digits) > 3 and digits.endswith("0"):
+        digits = digits[:-1]
+    return "".join(huruf[9] if d == "0" else huruf[int(d) - 1] for d in digits)
 
 
 async def huruf_modal() -> str:

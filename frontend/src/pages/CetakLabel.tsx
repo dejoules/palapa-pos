@@ -57,7 +57,7 @@ export default function CetakLabel() {
             <div className="truncate text-[8pt] font-bold leading-tight">{l.merk_nama} {l.seri_barang} {l.warna}</div>
             <Barcode128 value={l.no_stok} />
             <div className="font-mono text-[6.5pt] leading-tight">{l.no_stok}</div>
-            <div className="flex justify-between font-mono text-[7pt] font-bold"><span>{l.supplier_kode}</span><span>{l.kode_modal_unit}</span>{l.harga_jual ? <span>{rupiah(l.harga_jual)}</span> : null}</div>
+            <div className="flex justify-between font-mono text-[7pt] font-bold"><span>{l.supplier_kode}</span><span>{(l as LabelRow & { kode_modal_pl_cetak?: string | null }).kode_modal_pl_cetak ? `${l.kode_modal_unit}/${(l as LabelRow & { kode_modal_pl_cetak?: string | null }).kode_modal_pl_cetak}` : l.kode_modal_unit}</span>{l.harga_jual ? <span>{rupiah(l.harga_jual)}</span> : null}</div>
           </div>
         ))}
         {tempMode && Array.from({ length: tempCount }).map((_, i) => (
