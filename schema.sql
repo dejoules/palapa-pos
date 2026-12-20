@@ -302,6 +302,8 @@ create table if not exists inventory_ledger (
   user_id uuid
 );
 create index if not exists ix_ledger_waktu on inventory_ledger (cabang_id, waktu desc);
+create index if not exists ix_ledger_unit on inventory_ledger (stok_unit_id, waktu desc);
+create index if not exists ix_ledger_no_stok on inventory_ledger (cabang_id, no_stok);
 
 create or replace function trg_ledger_immutable() returns trigger
 language plpgsql set search_path = public as $$

@@ -5,6 +5,8 @@ from lib import supa
 from lib.auth import allowed_cabang, assert_cabang, current_member, has_perm, pin_ok, require_perm, strip_hpp, audit
 from models.schemas import AmbilBuatIn, AmbilTerimaIn, BukaSegelIn, LabelIn, PindahGudangIn, StokMasukIn
 
+from datetime import datetime, timedelta, timezone
+
 router = APIRouter()
 
 UNIT_SELECT = "*,lokasi:master_lokasi!inner(nama_lokasi,jenis),supplier:master_supplier(nama_supplier,perjanjian_retur)"
@@ -250,10 +252,111 @@ async def cetak_label(body: LabelIn, m: dict = Depends(require_perm("cetak_label
     return rows
 
 
+async def _enrich_ledger(rows: list[dict]) -> list[dict]:
+    if not rows:
+        return rows
+    lok_ids = list({r["lokasi_id"] for r in rows if r.get("lokasi_id")})
+    user_ids = list({r["user_id"] for r in rows if r.get("user_id")})
+    tipe_ids = list({r["tipe_id"] for r in rows if r.get("tipe_id")})
+    lok_map: dict[str, dict] = {}
+    if lok_ids:
+        for x in await supa.select("master_lokasi", {"select": "id,nama_lokasi,jenis", "id": supa.in_list(lok_ids)}):
+            lok_map[x["id"]] = x
+    user_map: dict[str, str] = {}
+    if user_ids:
+        for x in await supa.select("app_users", {"select": "id,nama", "id": supa.in_list(user_ids)}):
+            user_map[x["id"]] = x.get("nama") or ""
+    tipe_map: dict[str, str] = {}
+    if tipe_ids:
+        tipes = await supa.select("master_tipe", {"select": "id,merk_id,seri_barang", "id": supa.in_list(tipe_ids)})
+        merk_ids = list({t["merk_id"] for t in tipes if t.get("merk_id")})
+        merk_map: dict[str, str] = {}
+        if merk_ids:
+            for mk in await supa.select("master_merk", {"select": "id,nama_merk", "id": supa.in_list(merk_ids)}):
+                merk_map[mk["id"]] = mk.get("nama_merk") or ""
+        for t in tipes:
+            nm = f"{merk_map.get(t.get('merk_id') or '', '')} {t.get('seri_barang') or ''}".strip()
+            tipe_map[t["id"]] = nm
+    out = []
+    for r in rows:
+        lk = lok_map.get(r.get("lokasi_id") or "", {})
+        out.append({
+            **r,
+            "lokasi_nama": lk.get("nama_lokasi"),
+            "lokasi_jenis": lk.get("jenis"),
+            "user_nama": user_map.get(r.get("user_id") or "") or None,
+            "tipe_nama": tipe_map.get(r.get("tipe_id") or "") or None,
+        })
+    return out
+
+
 @router.get("/stok/ledger")
-async def ledger(cabang_id: str, m: dict = Depends(require_perm("stok_masuk"))):
+async def ledger(
+    cabang_id: str,
+    q: str = "",
+    jenis: str = "",
+    dari: str = "",
+    sampai: str = "",
+    limit: int = 200,
+    offset: int = 0,
+    m: dict = Depends(require_perm("stok_masuk")),
+):
     await assert_cabang(m, cabang_id)
-    return await supa.select("inventory_ledger", {"cabang_id": f"eq.{cabang_id}", "order": "waktu.desc", "limit": "300"})
+    safe_limit = max(1, min(int(limit or 200), 500))
+    safe_offset = max(0, int(offset or 0))
+    params: dict[str, str] = {
+        "cabang_id": f"eq.{cabang_id}",
+        "order": "waktu.desc,id.desc",
+        "limit": str(safe_limit),
+        "offset": str(safe_offset),
+    }
+    j = (jenis or "").strip().upper()
+    if j:
+        if j == "PINDAH_GUDANG":
+            params["jenis"] = "eq.PINDAH_GUDANG"
+        else:
+            safe_j = re.sub(r"[^A-Z0-9_]", "", j)
+            if safe_j:
+                params["jenis"] = f"like.{safe_j}*"
+    and_parts: list[str] = []
+    d_from = (dari or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d_from):
+        dt_from = datetime.fromisoformat(f"{d_from}T00:00:00+07:00").astimezone(timezone.utc)
+        and_parts.append(f"waktu.gte.{dt_from.strftime('%Y-%m-%dT%H:%M:%SZ')}")
+    d_to = (sampai or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d_to):
+        dt_to = (datetime.fromisoformat(f"{d_to}T00:00:00+07:00") + timedelta(days=1)).astimezone(timezone.utc)
+        and_parts.append(f"waktu.lt.{dt_to.strftime('%Y-%m-%dT%H:%M:%SZ')}")
+    q_clean = re.sub(r"[^a-zA-Z0-9._\-/ ]", " ", (q or "").strip())
+    tokens = [t for t in q_clean.split() if t][:5]
+    for tok in tokens:
+        and_parts.append(f"or(no_stok.ilike.*{tok}*,ref_dokumen.ilike.*{tok}*,keterangan.ilike.*{tok}*)")
+    if len(and_parts) == 1:
+        part = and_parts[0]
+        if part.startswith("or("):
+            params["or"] = part[2:]
+        elif part.startswith("waktu."):
+            _, op_val = part.split(".", 1)
+            params["waktu"] = op_val
+    elif len(and_parts) > 1:
+        params["and"] = "(" + ",".join(and_parts) + ")"
+    rows = await supa.select("inventory_ledger", params)
+    return await _enrich_ledger(rows)
+
+
+@router.get("/stok/unit/{unit_id}/riwayat")
+async def riwayat_unit(unit_id: str, m: dict = Depends(current_member)):
+    if m.get("role") not in ("Owner", "Admin") or not (has_perm(m, "stok_masuk") or has_perm(m, "ambil_barang")):
+        raise HTTPException(status_code=403, detail="Tidak punya izin melihat riwayat unit")
+    u = await supa.select_one("stok_unit", {"select": "id,cabang_id,no_stok", "id": f"eq.{unit_id}"})
+    if not u:
+        raise HTTPException(status_code=404, detail="Unit tidak ditemukan")
+    await assert_cabang(m, u["cabang_id"])
+    rows = await supa.select(
+        "inventory_ledger",
+        {"stok_unit_id": f"eq.{unit_id}", "order": "waktu.desc,id.desc", "limit": "500"},
+    )
+    return await _enrich_ledger(rows)
 
 
 # ---------------- Daftar Ambil Barang ----------------

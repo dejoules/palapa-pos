@@ -2,7 +2,7 @@
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, PackagePlus, Printer, Scissors, Search, Shuffle } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, History, PackagePlus, Printer, Scissors, Search, Shuffle } from "lucide-react";
 import { apiGet, apiPost, errMsg, qs } from "@/lib/api";
 import { useCabang } from "@/lib/session";
 import { openPrint, useMaster } from "@/lib/hooks";
@@ -154,6 +154,247 @@ interface UnitGroup {
   kodeModals: string[];
 }
 
+type LedgerRaw = {
+  id: number;
+  waktu: string;
+  cabang_id: string | null;
+  lokasi_id: string | null;
+  tipe_id: string | null;
+  stok_unit_id: string | null;
+  no_stok: string | null;
+  qty_delta: number;
+  jenis: string;
+  ref_dokumen: string | null;
+  keterangan: string | null;
+  user_id: string | null;
+  lokasi_nama: string | null;
+  lokasi_jenis: string | null;
+  user_nama: string | null;
+  tipe_nama: string | null;
+};
+
+type LedgerGroup = {
+  key: string;
+  waktu: string;
+  maxId: number;
+  jenis: string;
+  jenisLabel: string;
+  tipeNama: string;
+  isTransfer: boolean;
+  pinOwner: boolean;
+  qtyTotal: number;
+  hasUnit: boolean;
+  lokasiLabel: string;
+  refDokumen: string | null;
+  keterangan: string;
+  userNama: string | null;
+  items: { id: number; no_stok: string | null; qty_delta: number; ket: string }[];
+};
+
+const LEDGER_PAGE = 200;
+const LEDGER_JENIS_OPTS = [
+  { value: "", label: "Semua jenis" },
+  { value: "PINDAH_GUDANG", label: "Pindah Gudang" },
+  { value: "AMBIL_GUDANG", label: "Ambil Barang" },
+  { value: "PENJUALAN", label: "Penjualan" },
+  { value: "STOK_MASUK", label: "Stok Masuk" },
+  { value: "BUKA_SEGEL", label: "Buka Segel" },
+  { value: "RETUR", label: "Retur" },
+];
+
+function ledgerJenisLabel(jenis: string): string {
+  if (jenis === "PINDAH_GUDANG") return "Pindah Gudang";
+  if (jenis === "AMBIL_GUDANG" || jenis.startsWith("AMBIL_GUDANG_")) return "Ambil Barang";
+  if (jenis === "PENJUALAN") return "Penjualan";
+  if (jenis === "PENJUALAN_GUDANG") return "Penjualan Gudang";
+  if (jenis === "STOK_MASUK") return "Stok Masuk";
+  if (jenis === "BUKA_SEGEL") return "Buka Segel";
+  return jenis
+    .toLowerCase()
+    .split("_")
+    .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ""))
+    .join(" ");
+}
+
+function escRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function cleanPindahKet(outKet: string | null, inKet: string | null, tujuan: string): string {
+  const o = (outKet ?? "").trim();
+  if (o) {
+    const m = o.match(new RegExp(`^Pindah(?: Toko)? ke ${escRe(tujuan)}(?:\\s*-\\s*(.*))?$`, "i"));
+    if (m) return (m[1] ?? "").trim();
+    return o;
+  }
+  const i = (inKet ?? "").trim();
+  if (i) {
+    const m = i.match(/^Pindahan (?:dari Toko \([^)]*\)|antar-gudang)(?:\s*-\s*(.*))?$/i);
+    if (m) return (m[1] ?? "").trim();
+    return i;
+  }
+  return "";
+}
+
+function groupLedgerRows(rawRows: LedgerRaw[]): LedgerGroup[] {
+  const used = new Set<number>();
+  const pairedTransfers: {
+    key: string;
+    waktu: string;
+    maxId: number;
+    jenis: string;
+    tipeId: string;
+    tipeNama: string;
+    asalId: string;
+    tujuanId: string;
+    asalNama: string;
+    tujuanNama: string;
+    pinOwner: boolean;
+    qty: number;
+    hasUnit: boolean;
+    refDokumen: string | null;
+    ket: string;
+    userId: string;
+    userNama: string | null;
+    id: number;
+    no_stok: string | null;
+  }[] = [];
+
+  const pairBucket = (rows: LedgerRaw[], keyFn: (r: LedgerRaw) => string, jenisOut: string) => {
+    const outs = new Map<string, LedgerRaw[]>();
+    const ins = new Map<string, LedgerRaw[]>();
+    for (const r of rows) {
+      const k = keyFn(r);
+      const tgt = r.qty_delta < 0 ? outs : ins;
+      const arr = tgt.get(k);
+      if (arr) arr.push(r);
+      else tgt.set(k, [r]);
+    }
+    for (const [k, outList] of outs.entries()) {
+      const inList = ins.get(k) ?? [];
+      const n = Math.min(outList.length, inList.length);
+      for (let idx = 0; idx < n; idx++) {
+        const o = outList[idx];
+        const i = inList[idx];
+        used.add(o.id);
+        used.add(i.id);
+        const asalNama = o.lokasi_nama || "-";
+        const tujuanNama = i.lokasi_nama || "-";
+        const ket =
+          jenisOut === "PINDAH_GUDANG"
+            ? cleanPindahKet(o.keterangan, i.keterangan, tujuanNama)
+            : (o.keterangan || i.keterangan || "");
+        pairedTransfers.push({
+          key: k,
+          waktu: o.waktu,
+          maxId: Math.max(o.id, i.id),
+          jenis: jenisOut,
+          tipeId: o.tipe_id || "",
+          tipeNama: o.tipe_nama || i.tipe_nama || o.no_stok || "-",
+          asalId: o.lokasi_id || "",
+          tujuanId: i.lokasi_id || "",
+          asalNama,
+          tujuanNama,
+          pinOwner: jenisOut === "PINDAH_GUDANG" && o.lokasi_jenis === "Toko",
+          qty: Math.abs(i.qty_delta),
+          hasUnit: !!o.stok_unit_id,
+          refDokumen: o.ref_dokumen || i.ref_dokumen || null,
+          ket,
+          userId: o.user_id || i.user_id || "",
+          userNama: o.user_nama || i.user_nama || null,
+          id: Math.max(o.id, i.id),
+          no_stok: o.no_stok || i.no_stok || null,
+        });
+      }
+    }
+  };
+
+  pairBucket(
+    rawRows.filter((r) => r.jenis === "PINDAH_GUDANG"),
+    (r) => `PG|${r.waktu}|${r.user_id ?? ""}|${r.stok_unit_id ?? r.no_stok ?? r.id}`,
+    "PINDAH_GUDANG",
+  );
+  pairBucket(
+    rawRows.filter((r) => r.jenis === "AMBIL_GUDANG_KELUAR" || r.jenis === "AMBIL_GUDANG_MASUK"),
+    (r) => `AG|${r.waktu}|${r.ref_dokumen ?? ""}|${r.user_id ?? ""}|${r.stok_unit_id ?? `${r.tipe_id ?? ""}|${Math.abs(r.qty_delta)}`}`,
+    "AMBIL_GUDANG",
+  );
+
+  const map = new Map<string, LedgerGroup>();
+
+  for (const p of pairedTransfers) {
+    const gKey = `${p.jenis}|${p.waktu}|${p.refDokumen ?? ""}|${p.userId}|${p.asalId}|${p.tujuanId}|${p.tipeId}|${p.ket}`;
+    let g = map.get(gKey);
+    if (!g) {
+      g = {
+        key: gKey,
+        waktu: p.waktu,
+        maxId: p.maxId,
+        jenis: p.jenis,
+        jenisLabel: ledgerJenisLabel(p.jenis),
+        tipeNama: p.tipeNama,
+        isTransfer: true,
+        pinOwner: p.pinOwner,
+        qtyTotal: 0,
+        hasUnit: p.hasUnit,
+        lokasiLabel: `${p.asalNama} \u2192 ${p.tujuanNama}`,
+        refDokumen: p.refDokumen,
+        keterangan: p.ket,
+        userNama: p.userNama,
+        items: [],
+      };
+      map.set(gKey, g);
+    }
+    g.maxId = Math.max(g.maxId, p.maxId);
+    g.qtyTotal += p.qty;
+    g.pinOwner = g.pinOwner || p.pinOwner;
+    g.hasUnit = g.hasUnit || p.hasUnit;
+    g.items.push({ id: p.id, no_stok: p.no_stok, qty_delta: p.qty, ket: p.ket });
+  }
+
+  for (const r of rawRows) {
+    if (used.has(r.id)) continue;
+    const sign = r.qty_delta < 0 ? "out" : "in";
+    const gKey = `S|${r.jenis}|${sign}|${r.waktu}|${r.ref_dokumen ?? ""}|${r.user_id ?? ""}|${r.lokasi_id ?? ""}|${r.tipe_id ?? ""}|${r.keterangan ?? ""}`;
+    let g = map.get(gKey);
+    if (!g) {
+      g = {
+        key: gKey,
+        waktu: r.waktu,
+        maxId: r.id,
+        jenis: r.jenis,
+        jenisLabel: ledgerJenisLabel(r.jenis),
+        tipeNama: r.tipe_nama || r.no_stok || "-",
+        isTransfer: false,
+        pinOwner: false,
+        qtyTotal: 0,
+        hasUnit: !!r.stok_unit_id,
+        lokasiLabel: r.lokasi_nama || "-",
+        refDokumen: r.ref_dokumen || null,
+        keterangan: r.keterangan || "",
+        userNama: r.user_nama || null,
+        items: [],
+      };
+      map.set(gKey, g);
+    }
+    g.maxId = Math.max(g.maxId, r.id);
+    g.qtyTotal += Number(r.qty_delta);
+    g.hasUnit = g.hasUnit || !!r.stok_unit_id;
+    g.items.push({ id: r.id, no_stok: r.no_stok, qty_delta: Number(r.qty_delta), ket: r.keterangan || "" });
+  }
+
+  const out = Array.from(map.values());
+  for (const g of out) {
+    g.items.sort((a, b) => (a.no_stok || "").localeCompare(b.no_stok || "", "id", { numeric: true, sensitivity: "base" }));
+  }
+  out.sort((a, b) => {
+    const ta = new Date(a.waktu).getTime();
+    const tb = new Date(b.waktu).getTime();
+    return tb !== ta ? tb - ta : b.maxId - a.maxId;
+  });
+  return out;
+}
+
 export default function Stok() {
   const { cabangId, can, canHpp, isKasir } = useCabang();
   const qc = useQueryClient();
@@ -177,7 +418,92 @@ export default function Stok() {
   const qtys = useQuery({ queryKey: ["stok", "qty", cabangId], queryFn: () => apiGet<StokQty[]>(`/stok/qty${qs({ cabang_id: cabangId })}`), enabled: !!cabangId });
   const [lainQ, setLainQ] = useState("");
   const lain = useQuery({ queryKey: ["stok", "lain", lainQ], queryFn: () => apiGet<CabangLainRow[]>(`/stok/cabang-lain${qs({ q: lainQ })}`) });
-  const ledger = useQuery({ queryKey: ["stok", "ledger", cabangId], queryFn: () => apiGet<{ id: number; waktu: string; no_stok: string | null; qty_delta: number; jenis: string; ref_dokumen: string | null; keterangan: string | null }[]>(`/stok/ledger${qs({ cabang_id: cabangId })}`), enabled: !!cabangId && can("stok_masuk") });
+  const [ledgerMode, setLedgerMode] = useState<"ringkas" | "detail">("ringkas");
+  const [ledgerQ, setLedgerQ] = useState("");
+  const [ledgerTerm, setLedgerTerm] = useState("");
+  const [ledgerJenis, setLedgerJenis] = useState("");
+  const [ledgerDari, setLedgerDari] = useState("");
+  const [ledgerSampai, setLedgerSampai] = useState("");
+  const [ledgerExtra, setLedgerExtra] = useState<LedgerRaw[]>([]);
+  const [ledgerHasMoreState, setLedgerHasMoreState] = useState<boolean | null>(null);
+  const [ledgerLoadingMore, setLedgerLoadingMore] = useState(false);
+  const [ledgerOpen, setLedgerOpen] = useState<Record<string, boolean>>({});
+  const [riwayatUnit, setRiwayatUnit] = useState<{ id: string; no_stok: string; nama: string; lokasi: string; status: string } | null>(null);
+
+  const resetLedgerExtra = () => {
+    setLedgerExtra([]);
+    setLedgerHasMoreState(null);
+    setLedgerOpen({});
+  };
+
+  const ledger = useQuery({
+    queryKey: ["stok", "ledger", cabangId, ledgerTerm, ledgerJenis, ledgerDari, ledgerSampai],
+    queryFn: () =>
+      apiGet<LedgerRaw[]>(
+        `/stok/ledger${qs({
+          cabang_id: cabangId,
+          q: ledgerTerm || undefined,
+          jenis: ledgerJenis || undefined,
+          dari: ledgerDari || undefined,
+          sampai: ledgerSampai || undefined,
+          limit: LEDGER_PAGE,
+          offset: 0,
+        })}`,
+      ),
+    enabled: !!cabangId && can("stok_masuk"),
+  });
+
+  const ledgerCombined = useMemo(() => {
+    const base = ledger.data ?? [];
+    if (!ledgerExtra.length) return base;
+    const seen = new Set(base.map((r) => r.id));
+    const merged = [...base];
+    for (const r of ledgerExtra) {
+      if (!seen.has(r.id)) {
+        seen.add(r.id);
+        merged.push(r);
+      }
+    }
+    return merged;
+  }, [ledger.data, ledgerExtra]);
+
+  const ledgerGroups = useMemo(() => groupLedgerRows(ledgerCombined), [ledgerCombined]);
+  const ledgerHasMore = ledgerHasMoreState !== null ? ledgerHasMoreState : (ledger.data?.length ?? 0) === LEDGER_PAGE;
+
+  const loadMoreLedger = async () => {
+    if (!cabangId || ledgerLoadingMore) return;
+    setLedgerLoadingMore(true);
+    try {
+      const nextOffset = ledgerCombined.length;
+      const batch = await apiGet<LedgerRaw[]>(
+        `/stok/ledger${qs({
+          cabang_id: cabangId,
+          q: ledgerTerm || undefined,
+          jenis: ledgerJenis || undefined,
+          dari: ledgerDari || undefined,
+          sampai: ledgerSampai || undefined,
+          limit: LEDGER_PAGE,
+          offset: nextOffset,
+        })}`,
+      );
+      setLedgerExtra((prev) => {
+        const seen = new Set(prev.map((r) => r.id));
+        return [...prev, ...batch.filter((r) => !seen.has(r.id))];
+      });
+      setLedgerHasMoreState(batch.length === LEDGER_PAGE);
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setLedgerLoadingMore(false);
+    }
+  };
+
+  const riwayatQ = useQuery({
+    queryKey: ["stok", "riwayat-unit", riwayatUnit?.id],
+    queryFn: () => apiGet<LedgerRaw[]>(`/stok/unit/${riwayatUnit!.id}/riwayat`),
+    enabled: !!riwayatUnit?.id,
+  });
+  const riwayatGroups = useMemo(() => groupLedgerRows(riwayatQ.data ?? []), [riwayatQ.data]);
 
   const segel = useMutation({
     mutationFn: (id: string) => apiPost("/stok/buka-segel", { transaction_uuid: newUuid(), stok_qty_id: id, jumlah: 1 }),
@@ -336,6 +662,7 @@ export default function Stok() {
     setSel((s) => (allSelected ? s.filter((id) => !ids.includes(id)) : Array.from(new Set([...s, ...ids]))));
   };
   const toggleExpand = (key: string) => setExpanded((e) => ({ ...e, [key]: !e[key] }));
+  const canRiwayat = !isKasir && (can("stok_masuk") || can("ambil_barang"));
   const groupColSpan = (can("cetak_label") ? 1 : 0) + 7 + (canHpp ? 1 : 0);
   const flatColSpan = (can("cetak_label") ? 1 : 0) + 7 + (canHpp ? 1 : 0) + (isTerjual ? 4 : 0);
   const jenisBadgeCls = (jenis?: string | null) => {
@@ -500,7 +827,7 @@ export default function Stok() {
                                     {g.items.map((u) => (
                                       <TableRow key={u.id} data-testid={`stok-row-${u.no_stok}`}>
                                         {can("cetak_label") && <TableCell><Checkbox checked={sel.includes(u.id)} onCheckedChange={() => toggle(u.id)} data-testid={`stok-select-${u.no_stok}`} /></TableCell>}
-                                        <TableCell className="font-mono text-xs">{u.no_stok}</TableCell>
+                                        <TableCell><div className="flex items-center gap-1.5 whitespace-nowrap"><span className="font-mono text-xs">{u.no_stok}</span>{canRiwayat && (<button type="button" onClick={() => setRiwayatUnit({ id: u.id, no_stok: u.no_stok, nama: `${u.merk_nama ?? ""} ${u.seri_barang}`.trim(), lokasi: u.lokasi.nama_lokasi, status: u.status_stok })} title="Lihat riwayat pergerakan unit" className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground" data-testid={`stok-history-${u.no_stok}`}><History className="size-3.5" /></button>)}</div></TableCell>
                                         <TableCell className="text-xs">{u.warna || "-"}</TableCell>
                                         <TableCell className="text-xs">{u.lokasi.nama_lokasi}</TableCell>
                                         <TableCell><div className="flex flex-wrap items-center gap-1"><Pill>{u.status_stok}</Pill>{u.kunci_dokumen && <Pill>{u.kunci_dokumen}</Pill>}{u.is_display && <Pill tone="Dialokasikan">DISPLAY</Pill>}</div></TableCell>
@@ -551,7 +878,7 @@ export default function Stok() {
                   {rows.map((u) => (
                     <TableRow key={u.id} data-testid={`stok-row-${u.no_stok}`}>
                       {can("cetak_label") && <TableCell><Checkbox checked={sel.includes(u.id)} onCheckedChange={() => toggle(u.id)} data-testid={`stok-select-${u.no_stok}`} /></TableCell>}
-                      <TableCell className="font-mono text-xs">{u.no_stok}</TableCell>
+                      <TableCell><div className="flex items-center gap-1.5 whitespace-nowrap"><span className="font-mono text-xs">{u.no_stok}</span>{canRiwayat && (<button type="button" onClick={() => setRiwayatUnit({ id: u.id, no_stok: u.no_stok, nama: `${u.merk_nama ?? ""} ${u.seri_barang}`.trim(), lokasi: u.lokasi.nama_lokasi, status: u.status_stok })} title="Lihat riwayat pergerakan unit" className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground" data-testid={`stok-history-${u.no_stok}`}><History className="size-3.5" /></button>)}</div></TableCell>
                       <TableCell><div className="text-sm font-medium">{u.merk_nama} {u.seri_barang} {u.warna}</div><div className="text-xs text-muted-foreground">{u.keterangan_spek}</div></TableCell>
                       <TableCell className="text-sm">{u.lokasi.nama_lokasi}</TableCell>
                       <TableCell><div className="flex flex-col items-start gap-1"><Pill>{u.status_stok}</Pill>{u.kunci_dokumen && <Pill>{u.kunci_dokumen}</Pill>}{u.is_display && <Pill tone="Dialokasikan">DISPLAY</Pill>}</div></TableCell>
@@ -612,18 +939,295 @@ export default function Stok() {
         </TabsContent>
 
         <TabsContent value="ledger">
-          <div className="rounded-lg border bg-card">
-            <Table>
-              <TableHeader><TableRow><TableHead>Waktu</TableHead><TableHead>Jenis</TableHead><TableHead>No. Stok</TableHead><TableHead className="text-right">Qty</TableHead><TableHead>Dokumen</TableHead><TableHead>Keterangan</TableHead></TableRow></TableHeader>
-              <TableBody data-testid="stok-ledger-table">
-                {ledger.data?.map((r) => (
-                  <TableRow key={r.id}><TableCell className="tnum text-xs">{tglWIB(r.waktu, true)}</TableCell><TableCell className="text-xs font-medium">{r.jenis}</TableCell><TableCell className="font-mono text-xs">{r.no_stok ?? "-"}</TableCell><TableCell className={`tnum text-right ${r.qty_delta < 0 ? "text-destructive" : "text-primary"}`}>{r.qty_delta > 0 ? "+" : ""}{r.qty_delta}</TableCell><TableCell className="font-mono text-xs">{r.ref_dokumen ?? "-"}</TableCell><TableCell className="text-xs text-muted-foreground">{r.keterangan}</TableCell></TableRow>
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <form
+              className="relative"
+              onSubmit={(e) => {
+                e.preventDefault();
+                resetLedgerExtra();
+                setLedgerTerm(ledgerQ.trim());
+              }}
+            >
+              <Search className="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={ledgerQ}
+                onChange={(e) => setLedgerQ(e.target.value)}
+                placeholder="No. stok / nota / alasan (mis. 002-fbp)"
+                className="w-64 pl-8"
+                data-testid="ledger-search"
+              />
+            </form>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                resetLedgerExtra();
+                setLedgerTerm(ledgerQ.trim());
+              }}
+            >
+              Cari
+            </Button>
+            <Select
+              value={ledgerJenis || "__all__"}
+              onValueChange={(v: string) => {
+                resetLedgerExtra();
+                setLedgerJenis(v === "__all__" ? "" : v);
+              }}
+            >
+              <SelectTrigger className="w-40" data-testid="ledger-filter-jenis">
+                <SelectValue>
+                  {(v) => LEDGER_JENIS_OPTS.find((o) => o.value === (v === "__all__" ? "" : v))?.label ?? "Semua jenis"}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {LEDGER_JENIS_OPTS.map((o) => (
+                  <SelectItem key={o.value || "__all__"} value={o.value || "__all__"}>{o.label}</SelectItem>
                 ))}
-              </TableBody>
-            </Table>
+              </SelectContent>
+            </Select>
+            <Input
+              type="date"
+              value={ledgerDari}
+              onChange={(e) => { resetLedgerExtra(); setLedgerDari(e.target.value); }}
+              className="h-9 w-36 text-xs"
+              aria-label="Dari tanggal"
+              data-testid="ledger-filter-dari"
+            />
+            <span className="text-xs text-muted-foreground">s/d</span>
+            <Input
+              type="date"
+              value={ledgerSampai}
+              onChange={(e) => { resetLedgerExtra(); setLedgerSampai(e.target.value); }}
+              className="h-9 w-36 text-xs"
+              aria-label="Sampai tanggal"
+              data-testid="ledger-filter-sampai"
+            />
+            {(ledgerTerm || ledgerJenis || ledgerDari || ledgerSampai) && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setLedgerQ("");
+                  setLedgerTerm("");
+                  setLedgerJenis("");
+                  setLedgerDari("");
+                  setLedgerSampai("");
+                  resetLedgerExtra();
+                }}
+              >
+                Reset
+              </Button>
+            )}
+            <div className="ml-auto flex rounded-md border p-0.5">
+              <Button
+                type="button"
+                size="xs"
+                variant={ledgerMode === "ringkas" ? "default" : "ghost"}
+                onClick={() => setLedgerMode("ringkas")}
+                data-testid="ledger-mode-ringkas"
+              >
+                Ringkas
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant={ledgerMode === "detail" ? "default" : "ghost"}
+                onClick={() => setLedgerMode("detail")}
+                data-testid="ledger-mode-detail"
+              >
+                Detail (+/-)
+              </Button>
+            </div>
+          </div>
+
+          <div className="rounded-lg border bg-card">
+            {ledgerMode === "ringkas" ? (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-8" />
+                    <TableHead>Waktu</TableHead>
+                    <TableHead>Jenis</TableHead>
+                    <TableHead>Barang</TableHead>
+                    <TableHead className="text-right">Qty</TableHead>
+                    <TableHead>Lokasi / Arah</TableHead>
+                    <TableHead>Dokumen / Alasan</TableHead>
+                    <TableHead>Oleh</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody data-testid="stok-ledger-table">
+                  {ledger.isLoading && (
+                    <TableRow><TableCell colSpan={8} className="text-muted-foreground">Memuat riwayat?</TableCell></TableRow>
+                  )}
+                  {ledger.isError && (
+                    <TableRow><TableCell colSpan={8} className="text-destructive">{errMsg(ledger.error)}</TableCell></TableRow>
+                  )}
+                  {!ledger.isLoading && !ledgerGroups.length && (
+                    <TableRow><TableCell colSpan={8} className="text-muted-foreground">Belum ada catatan mutasi yang cocok.</TableCell></TableRow>
+                  )}
+                  {ledgerGroups.map((g) => {
+                    const isOpen = !!ledgerOpen[g.key];
+                    const canExpand = g.items.some((it) => !!it.no_stok);
+                    const qtyText = g.isTransfer
+                      ? `${g.qtyTotal}${g.hasUnit ? " unit" : ""}`
+                      : `${g.qtyTotal > 0 ? "+" : ""}${g.qtyTotal}`;
+                    const qtyClass = g.isTransfer
+                      ? "font-medium text-foreground"
+                      : g.qtyTotal < 0
+                        ? "text-destructive"
+                        : "text-primary";
+                    return (
+                      <Fragment key={g.key}>
+                        <TableRow
+                          className={canExpand ? "cursor-pointer hover:bg-muted/40" : ""}
+                          onClick={() => canExpand && setLedgerOpen((prev) => ({ ...prev, [g.key]: !prev[g.key] }))}
+                        >
+                          <TableCell className="pr-0">
+                            {canExpand ? (isOpen ? <ChevronDown className="size-4 text-muted-foreground" /> : <ChevronRight className="size-4 text-muted-foreground" />) : null}
+                          </TableCell>
+                          <TableCell className="tnum whitespace-nowrap text-xs">{tglWIB(g.waktu, true)}</TableCell>
+                          <TableCell className="whitespace-nowrap text-xs font-medium">{g.jenisLabel}</TableCell>
+                          <TableCell className="text-xs">{g.tipeNama}</TableCell>
+                          <TableCell className={`tnum whitespace-nowrap text-right text-xs ${qtyClass}`}>{qtyText}</TableCell>
+                          <TableCell className="whitespace-nowrap text-xs">{g.lokasiLabel}</TableCell>
+                          <TableCell className="text-xs">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {g.refDokumen && <span className="font-mono">{g.refDokumen}</span>}
+                              {g.keterangan && <span className="text-muted-foreground">{g.keterangan}</span>}
+                              {g.pinOwner && (
+                                <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-800">
+                                  PIN Owner
+                                </span>
+                              )}
+                              {!g.refDokumen && !g.keterangan && !g.pinOwner && <span className="text-muted-foreground">-</span>}
+                            </div>
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{g.userNama || "-"}</TableCell>
+                        </TableRow>
+                        {isOpen && (
+                          <TableRow className="bg-muted/20 hover:bg-muted/20">
+                            <TableCell colSpan={8} className="py-2 pl-10">
+                              <div className="mb-1 text-[11px] font-medium text-muted-foreground">Rincian {g.items.filter((x) => x.no_stok).length} nomor stok:</div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {g.items.map((it) => (
+                                  <span
+                                    key={it.id}
+                                    className="rounded border bg-background px-2 py-0.5 font-mono text-[11px]"
+                                  >
+                                    {it.no_stok || `${it.qty_delta > 0 ? "+" : ""}${it.qty_delta}`}
+                                  </span>
+                                ))}
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </Fragment>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Waktu</TableHead>
+                    <TableHead>Jenis</TableHead>
+                    <TableHead>No. Stok</TableHead>
+                    <TableHead>Lokasi</TableHead>
+                    <TableHead className="text-right">Qty</TableHead>
+                    <TableHead>Dokumen</TableHead>
+                    <TableHead>Keterangan</TableHead>
+                    <TableHead>Oleh</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody data-testid="stok-ledger-table-detail">
+                  {ledgerCombined.map((r) => (
+                    <TableRow key={r.id}>
+                      <TableCell className="tnum whitespace-nowrap text-xs">{tglWIB(r.waktu, true)}</TableCell>
+                      <TableCell className="text-xs font-medium">{r.jenis}</TableCell>
+                      <TableCell className="font-mono text-xs">{r.no_stok ?? "-"}</TableCell>
+                      <TableCell className="whitespace-nowrap text-xs">{r.lokasi_nama ?? "-"}</TableCell>
+                      <TableCell className={`tnum text-right text-xs ${r.qty_delta < 0 ? "text-destructive" : "text-primary"}`}>{r.qty_delta > 0 ? "+" : ""}{r.qty_delta}</TableCell>
+                      <TableCell className="font-mono text-xs">{r.ref_dokumen ?? "-"}</TableCell>
+                      <TableCell className="text-xs text-muted-foreground">{r.keterangan}</TableCell>
+                      <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{r.user_nama || "-"}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span>Menampilkan {ledgerCombined.length} catatan mutasi mentah{ledgerMode === "ringkas" ? ` (${ledgerGroups.length} baris ringkas)` : ""}.</span>
+            {ledgerHasMore && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={ledgerLoadingMore}
+                onClick={loadMoreLedger}
+                data-testid="ledger-load-more"
+              >
+                {ledgerLoadingMore ? "Memuat?" : "Muat lebih lama"}
+              </Button>
+            )}
           </div>
         </TabsContent>
       </Tabs>
+
+      <Dialog open={!!riwayatUnit} onOpenChange={(o) => !o && setRiwayatUnit(null)}>
+        <DialogContent className="sm:max-w-2xl" data-testid="unit-history-dialog">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <History className="size-4 text-primary" /> Riwayat Unit
+            </DialogTitle>
+            {riwayatUnit && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-muted-foreground">
+                <span className="font-mono font-semibold text-foreground">{riwayatUnit.no_stok}</span>
+                <span>? {riwayatUnit.nama}</span>
+                <Pill>{riwayatUnit.lokasi}</Pill>
+                <Pill>{riwayatUnit.status}</Pill>
+              </div>
+            )}
+          </DialogHeader>
+          <div className="max-h-[60vh] divide-y overflow-y-auto rounded-md border">
+            {riwayatQ.isLoading && <div className="p-4 text-sm text-muted-foreground">Memuat riwayat?</div>}
+            {riwayatQ.isError && <div className="p-4 text-sm text-destructive">{errMsg(riwayatQ.error)}</div>}
+            {!riwayatQ.isLoading && !riwayatGroups.length && (
+              <div className="p-4 text-sm text-muted-foreground">Belum ada catatan mutasi untuk unit ini.</div>
+            )}
+            {riwayatGroups.map((g) => (
+              <div key={g.key} className="space-y-1 px-3 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold">{g.jenisLabel}</span>
+                    <span className="text-muted-foreground">{g.lokasiLabel}</span>
+                    {g.pinOwner && (
+                      <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-800">
+                        PIN Owner
+                      </span>
+                    )}
+                  </div>
+                  <span className="tnum text-muted-foreground">{tglWIB(g.waktu, true)}</span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {g.refDokumen && <span className="font-mono text-foreground">{g.refDokumen}</span>}
+                    {g.keterangan && <span>{g.keterangan}</span>}
+                  </div>
+                  <span>Oleh: {g.userNama || "-"}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRiwayatUnit(null)}>Tutup</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
