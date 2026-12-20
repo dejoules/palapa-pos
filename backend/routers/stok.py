@@ -2,7 +2,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException
 
 from lib import supa
-from lib.auth import allowed_cabang, assert_cabang, current_member, has_perm, pin_ok, require_perm, strip_hpp
+from lib.auth import allowed_cabang, assert_cabang, current_member, has_perm, pin_ok, require_perm, strip_hpp, audit
 from models.schemas import AmbilBuatIn, AmbilTerimaIn, BukaSegelIn, LabelIn, PindahGudangIn, StokMasukIn
 
 router = APIRouter()
@@ -180,8 +180,65 @@ async def buka_segel(body: BukaSegelIn, m: dict = Depends(require_perm("stok_mas
 
 
 @router.post("/stok/pindah-gudang")
-async def pindah_gudang(body: PindahGudangIn, m: dict = Depends(require_perm("stok_masuk"))):
-    return await supa.rpc("rpc_pindah_gudang", {"p_actor": m["id"], "p_ids": body.unit_ids, "p_lokasi": body.lokasi_tujuan_id})
+async def pindah_gudang(body: PindahGudangIn, m: dict = Depends(current_member)):
+    if m.get("role") not in ("Owner", "Admin") or not any(has_perm(m, perm) for perm in ("stok_masuk", "ambil_barang", "cetak_label")):
+        raise HTTPException(status_code=403, detail="Tidak punya izin untuk memindahkan stok")
+    if not body.unit_ids:
+        raise HTTPException(status_code=400, detail="Pilih minimal 1 unit")
+    units = await supa.select(
+        "stok_unit",
+        {"select": "id,no_stok,cabang_id,lokasi_id,status_stok,kunci_dokumen", "id": supa.in_list(body.unit_ids)},
+    )
+    if not units:
+        raise HTTPException(status_code=400, detail="Unit tidak ditemukan")
+    lok_ids = list({u["lokasi_id"] for u in units if u.get("lokasi_id")})
+    loks = await supa.select("master_lokasi", {"select": "id,jenis", "id": supa.in_list(lok_ids)}) if lok_ids else []
+    lok_map = {x["id"]: x["jenis"] for x in loks}
+    toko_units = []
+    for u in units:
+        await assert_cabang(m, u["cabang_id"])
+        if u.get("kunci_dokumen") or u.get("status_stok") in ("Terjual", "Retur - Potong Nota"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unit {u['no_stok']} tidak bisa dipindah (status {u['status_stok']}, kunci {u.get('kunci_dokumen') or '-'})",
+            )
+        if lok_map.get(u.get("lokasi_id")) == "Toko":
+            if u.get("status_stok") != "Ready":
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Unit {u['no_stok']} di Toko hanya bisa dipindah jika status Ready (status saat ini: {u['status_stok']})",
+                )
+            toko_units.append(u)
+    alasan = (body.alasan or "").strip()
+    if toko_units:
+        ok = await pin_ok(body.owner_pin)
+        if not ok:
+            raise HTTPException(
+                status_code=409,
+                detail={"butuh_pin": True, "pesan": "Pindah unit dari Toko ke Gudang butuh PIN Owner dan alasan."},
+            )
+        if not alasan:
+            raise HTTPException(status_code=400, detail="Alasan pindah dari Toko ke Gudang wajib diisi.")
+    else:
+        ok = False
+    res = await supa.rpc(
+        "rpc_pindah_gudang",
+        {
+            "p_actor": m["id"],
+            "p_ids": body.unit_ids,
+            "p_lokasi": body.lokasi_tujuan_id,
+            "p_pin_ok": ok,
+            "p_alasan": alasan or None,
+        },
+    )
+    if toko_units:
+        await audit(m, "PINDAH_TOKO_KE_GUDANG", "stok_unit", None, {
+            "unit_ids": body.unit_ids,
+            "no_stok": [u["no_stok"] for u in toko_units],
+            "lokasi_tujuan_id": body.lokasi_tujuan_id,
+            "alasan": alasan,
+        })
+    return res
 
 
 @router.post("/stok/label")

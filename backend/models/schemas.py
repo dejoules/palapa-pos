@@ -68,6 +68,8 @@ class LabelIn(BaseModel):
 class PindahGudangIn(BaseModel):
     unit_ids: list[str]
     lokasi_tujuan_id: str
+    owner_pin: str | None = None
+    alasan: str | None = None
 
 
 class AmbilQtyIn(BaseModel):

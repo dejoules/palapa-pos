@@ -1053,27 +1053,71 @@ end $$;
 -- =====================================================================
 -- RPC: PINDAH ANTAR-GUDANG DALAM CABANG YANG SAMA (langsung, real-time)
 -- =====================================================================
-create or replace function rpc_pindah_gudang(p_actor uuid, p_ids uuid[], p_lokasi uuid) returns jsonb
+drop function if exists public.rpc_pindah_gudang(uuid, uuid[], uuid);
+
+create or replace function public.rpc_pindah_gudang(
+  p_actor uuid,
+  p_ids uuid[],
+  p_lokasi uuid,
+  p_pin_ok boolean default false,
+  p_alasan text default null
+) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare su stok_unit; l master_lokasi; v_n int := 0;
+declare
+  su stok_unit;
+  l master_lokasi;
+  l_asal master_lokasi;
+  v_n int := 0;
+  v_alasan text := trim(coalesce(p_alasan, ''));
 begin
   select * into l from master_lokasi where id = p_lokasi and aktif and jenis = 'Gudang';
   if l.id is null then raise exception 'Lokasi tujuan harus gudang aktif'; end if;
+
   for su in select * from stok_unit where id = any(p_ids) order by id for update loop
     perform fn_assert_actor(p_actor, su.cabang_id, array['Owner','Admin']);
+    if l.cabang_id <> su.cabang_id then
+      raise exception 'Gudang tujuan harus satu cabang dengan unit %', su.no_stok;
+    end if;
     if su.kunci_dokumen is not null or su.status_stok in ('Terjual','Retur - Potong Nota') then
       raise exception 'Unit % tidak bisa dipindah (status %, kunci %)', su.no_stok, su.status_stok, coalesce(su.kunci_dokumen,'-');
     end if;
-    if not exists (select 1 from master_lokasi where id = su.lokasi_id and jenis = 'Gudang') then
-      raise exception 'Unit % tidak berada di gudang', su.no_stok;
+
+    select * into l_asal from master_lokasi where id = su.lokasi_id;
+    if l_asal.id is null then
+      raise exception 'Lokasi asal unit % tidak ditemukan', su.no_stok;
     end if;
+
+    if l_asal.jenis = 'Toko' then
+      if not coalesce(p_pin_ok, false) then
+        raise exception 'BUTUH_PIN_OWNER: Pindah unit dari Toko ke Gudang memerlukan PIN Owner';
+      end if;
+      if v_alasan = '' then
+        raise exception 'Alasan pindah dari Toko ke Gudang wajib diisi';
+      end if;
+      if su.status_stok <> 'Ready' then
+        raise exception 'Unit % di Toko hanya bisa dipindah jika status Ready (status saat ini: %)', su.no_stok, su.status_stok;
+      end if;
+    elsif l_asal.jenis <> 'Gudang' then
+      raise exception 'Unit % tidak berada di toko atau gudang', su.no_stok;
+    end if;
+
     if su.lokasi_id = p_lokasi then continue; end if;
-    update stok_unit set lokasi_id = p_lokasi where id = su.id;
-    insert into inventory_ledger(cabang_id, lokasi_id, tipe_id, stok_unit_id, no_stok, qty_delta, jenis, keterangan, user_id) values
-      (su.cabang_id, su.lokasi_id, su.tipe_id, su.id, su.no_stok, -1, 'PINDAH_GUDANG', 'Pindah ke ' || l.nama_lokasi, p_actor),
-      (su.cabang_id, p_lokasi, su.tipe_id, su.id, su.no_stok, 1, 'PINDAH_GUDANG', 'Pindahan antar-gudang', p_actor);
+
+    if l_asal.jenis = 'Toko' then
+      update stok_unit set lokasi_id = p_lokasi, status_stok = 'Di Gudang / Belum Siap Jual' where id = su.id;
+      insert into inventory_ledger(cabang_id, lokasi_id, tipe_id, stok_unit_id, no_stok, qty_delta, jenis, keterangan, user_id) values
+        (su.cabang_id, su.lokasi_id, su.tipe_id, su.id, su.no_stok, -1, 'PINDAH_GUDANG', 'Pindah Toko ke ' || l.nama_lokasi || ' - ' || v_alasan, p_actor),
+        (su.cabang_id, p_lokasi, su.tipe_id, su.id, su.no_stok, 1, 'PINDAH_GUDANG', 'Pindahan dari Toko (' || l_asal.nama_lokasi || ') - ' || v_alasan, p_actor);
+    else
+      update stok_unit set lokasi_id = p_lokasi where id = su.id;
+      insert into inventory_ledger(cabang_id, lokasi_id, tipe_id, stok_unit_id, no_stok, qty_delta, jenis, keterangan, user_id) values
+        (su.cabang_id, su.lokasi_id, su.tipe_id, su.id, su.no_stok, -1, 'PINDAH_GUDANG', 'Pindah ke ' || l.nama_lokasi || case when v_alasan <> '' then ' - ' || v_alasan else '' end, p_actor),
+        (su.cabang_id, p_lokasi, su.tipe_id, su.id, su.no_stok, 1, 'PINDAH_GUDANG', 'Pindahan antar-gudang' || case when v_alasan <> '' then ' - ' || v_alasan else '' end, p_actor);
+    end if;
+
     v_n := v_n + 1;
   end loop;
+
   return jsonb_build_object('ok', true, 'dipindah', v_n);
 end $$;
 

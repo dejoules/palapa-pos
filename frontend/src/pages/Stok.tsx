@@ -6,6 +6,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, PackagePlus
 import { apiGet, apiPost, errMsg, qs } from "@/lib/api";
 import { useCabang } from "@/lib/session";
 import { openPrint, useMaster } from "@/lib/hooks";
+import { usePinRetry } from "@/components/PinDialog";
 import { PageHeader, Pill } from "@/components/common";
 import { angka, newUuid, parseAngka, rupiah, tglWIB } from "@/lib/format";
 import type { CabangLainRow, Lokasi, StokMasukResp, StokQty, StokUnit, Supplier, Tipe } from "@/lib/types";
@@ -55,6 +56,7 @@ function SortHead({
 function StokMasukDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const { cabangId, canHpp } = useCabang();
   const qc = useQueryClient();
+  const withPin = usePinRetry();
   const tipe = (useMaster<Tipe>("tipe").data ?? []).filter((t) => t.mode_pelacakan !== "Tidak Dilacak");
   const lokasi = (useMaster<Lokasi>("lokasi").data ?? []).filter((l) => l.jenis === "Gudang" || l.cabang_id === cabangId);
   const supplier = useMaster<Supplier>("supplier").data ?? [];
@@ -182,9 +184,19 @@ export default function Stok() {
     onSuccess: () => { toast.success("1 roll dibuka segel untuk eceran"); qc.invalidateQueries({ queryKey: ["stok"] }); },
     onError: (e) => toast.error(errMsg(e)),
   });
+  const withPin = usePinRetry();
   const pindahM = useMutation({
-    mutationFn: () => apiPost<{ dipindah: number }>("/stok/pindah-gudang", { unit_ids: sel, lokasi_tujuan_id: pindah }),
-    onSuccess: (r) => { toast.success(`${r.dipindah} unit dipindah`); setSel([]); setPindah(""); qc.invalidateQueries({ queryKey: ["stok"] }); },
+    mutationFn: () => withPin(
+      (pin, alasan) => apiPost<{ ok: boolean; dipindah: number }>("/stok/pindah-gudang", {
+        unit_ids: sel,
+        lokasi_tujuan_id: pindah,
+        owner_pin: pin,
+        alasan: alasan?.trim() || null,
+      }),
+      { needAlasan: true },
+    ),
+    onSuccess: (r) => {
+      if (!r) return; toast.success(`${r.dipindah} unit dipindah`); setSel([]); setPindah(""); qc.invalidateQueries({ queryKey: ["stok"] }); },
     onError: (e) => toast.error(errMsg(e)),
   });
 
