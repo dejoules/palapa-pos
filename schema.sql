@@ -123,7 +123,27 @@ create table if not exists master_tipe (
   aktif boolean not null default true,
   created_at timestamptz not null default now()
 );
-create unique index if not exists ux_tipe on master_tipe (coalesce(merk_id, '00000000-0000-0000-0000-000000000000'::uuid), seri_barang);
+alter table master_tipe
+  add column if not exists seri_norm text
+  generated always as (upper(regexp_replace(seri_barang, '[\s\-]+', '', 'g'))) stored;
+alter table stok_unit
+  add column if not exists seri_norm text
+  generated always as (upper(regexp_replace(seri_barang, '[\s\-]+', '', 'g'))) stored;
+drop index if exists ux_tipe;
+create unique index ux_tipe on master_tipe (coalesce(merk_id, '00000000-0000-0000-0000-000000000000'::uuid), seri_norm);
+
+create or replace function trg_tipe_norm_seri() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  new.seri_barang := upper(regexp_replace(btrim(coalesce(new.seri_barang, '')), '\s+', ' ', 'g'));
+  if regexp_replace(new.seri_barang, '[\s\-]+', '', 'g') = '' then
+    raise exception 'Seri / Tipe barang tidak boleh kosong atau hanya berisi strip/spasi';
+  end if;
+  return new;
+end $$;
+drop trigger if exists tipe_norm_seri on master_tipe;
+create trigger tipe_norm_seri before insert or update on master_tipe
+  for each row execute function trg_tipe_norm_seri();
 
 -- ---------------------------------------------------------------------
 -- PENGATURAN
@@ -553,9 +573,15 @@ $$;
 create or replace function trg_tipe_mode_lock() returns trigger
 language plpgsql set search_path = public as $$
 begin
-  if old.punya_transaksi and new.mode_pelacakan <> old.mode_pelacakan
-     and coalesce(current_setting('app.migrasi_mode', true), '') <> 'on' then
-    raise exception 'Mode pelacakan terkunci karena tipe sudah memiliki riwayat transaksi (hanya Owner via migrasi)';
+  if old.punya_transaksi and coalesce(current_setting('app.migrasi_mode', true), '') <> 'on' then
+    if new.mode_pelacakan <> old.mode_pelacakan then
+      raise exception 'Mode pelacakan terkunci karena tipe sudah memiliki riwayat transaksi (hanya Owner via migrasi)';
+    end if;
+    if new.kategori_id <> old.kategori_id
+       or new.merk_id is distinct from old.merk_id
+       or new.seri_barang <> old.seri_barang then
+      raise exception 'Kategori, merk, dan seri barang terkunci karena tipe sudah memiliki riwayat transaksi';
+    end if;
   end if;
   return new;
 end $$;
@@ -628,12 +654,12 @@ begin
     select * into s from master_supplier where id = (p_data->>'supplier_id')::uuid and aktif;
     if s.id is null then raise exception 'Supplier wajib dipilih'; end if;
     if v_hpp is null or v_hpp <= 0 then raise exception 'HPP beli wajib diisi untuk Mode Unit'; end if;
-    v_prefix := t.kat_kode || '-' || coalesce(t.kode_merk, 'NA') || '-' || t.seri_barang;
+    v_prefix := t.kat_kode || '-' || coalesce(t.kode_merk, 'NA') || '-' || upper(regexp_replace(t.seri_barang, '[\s\-]+', '', 'g'));
     v_status := case when l.jenis = 'Toko' then 'Ready' else 'Di Gudang / Belum Siap Jual' end;
     for i in 1..v_jumlah loop
       insert into stok_counter(prefix, last_no) values (v_prefix, 1)
         on conflict (prefix) do update set last_no = stok_counter.last_no + 1 returning last_no into v_no;
-      v_nostok := v_prefix || '-' || lpad(v_no::text, 3, '0') || '-' || s.kode_supplier;
+      v_nostok := v_prefix || '-' || lpad(v_no::text, greatest(4, length(v_no::text)), '0') || '-' || s.kode_supplier;
       insert into stok_unit(no_stok, tipe_id, kategori_kode, merk_nama, kode_merk, seri_barang, keterangan_spek, warna,
         supplier_id, supplier_kode, cabang_id, lokasi_id, status_stok, hpp_beli, kode_modal_unit, harga_jual,
         is_display, tgl_masuk, batch_uuid, created_by)

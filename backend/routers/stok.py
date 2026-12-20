@@ -1,3 +1,4 @@
+import re
 from fastapi import APIRouter, Depends, HTTPException
 
 from lib import supa
@@ -15,9 +16,93 @@ def _is_kasir(m: dict) -> bool:
     return m["role"] == "Kasir / Sales"
 
 
-def _q_or(q: str) -> str:
-    q = q.replace(",", " ").replace("(", " ").replace(")", " ").strip()
-    return f"(no_stok.ilike.*{q}*,seri_barang.ilike.*{q}*,merk_nama.ilike.*{q}*,no_seri_garansi.ilike.*{q}*)"
+def _apply_q(p: dict, q: str) -> None:
+    raw = q.replace(",", " ").replace("(", " ").replace(")", " ").replace("*", "").strip()
+    if not raw:
+        return
+    clauses = []
+    for tok in raw.split():
+        clean = re.sub(r"[\s\-]+", "", tok)
+        parts = [
+            f"no_stok.ilike.*{tok}*",
+            f"seri_barang.ilike.*{tok}*",
+            f"merk_nama.ilike.*{tok}*",
+            f"no_seri_garansi.ilike.*{tok}*",
+        ]
+        if clean:
+            parts.append(f"seri_norm.ilike.*{clean}*")
+            if clean != tok:
+                parts.append(f"no_stok.ilike.*{clean}*")
+        clauses.append(f"or({','.join(parts)})")
+    if len(clauses) == 1:
+        p["or"] = clauses[0][2:]
+    else:
+        p["and"] = f"({','.join(clauses)})"
+
+
+def _chunks(seq: list[str], size: int = 50):
+    for i in range(0, len(seq), size):
+        yield seq[i : i + size]
+
+
+async def _attach_penjualan(rows: list[dict]) -> None:
+    unit_ids = list({r["id"] for r in rows if r.get("id")})
+    if not unit_ids:
+        return
+    items: list[dict] = []
+    for chunk in _chunks(unit_ids):
+        items.extend(await supa.select(
+            "penjualan_item",
+            {"select": "stok_unit_id,penjualan_id,harga_deal", "stok_unit_id": supa.in_list(chunk)},
+        ))
+    penj_ids = list({
+        pid for pid in (
+            [i.get("penjualan_id") for i in items]
+            + [r.get("penjualan_id") for r in rows]
+        ) if pid
+    })
+    penj_map: dict[str, dict] = {}
+    for chunk in _chunks(penj_ids):
+        for pj in await supa.select(
+            "penjualan",
+            {"select": "id,no_nota,tanggal,waktu,status,pelanggan_id", "id": supa.in_list(chunk)},
+        ):
+            if pj.get("status") == "Lunas":
+                penj_map[pj["id"]] = pj
+    pel_ids = list({pj["pelanggan_id"] for pj in penj_map.values() if pj.get("pelanggan_id")})
+    bakul_map: dict[str, tuple[str, str]] = {}
+    for chunk in _chunks(pel_ids):
+        for pl in await supa.select(
+            "master_pelanggan",
+            {"select": "id,nama,jenis", "id": supa.in_list(chunk)},
+        ):
+            nama = (pl.get("nama") or "").strip()
+            jenis = (pl.get("jenis") or "").strip()
+            if nama:
+                bakul_map[pl["id"]] = (nama, jenis)
+    by_unit: dict[str, list[dict]] = {}
+    for it in items:
+        uid = it.get("stok_unit_id")
+        pid = it.get("penjualan_id")
+        if uid and pid in penj_map:
+            by_unit.setdefault(uid, []).append(it)
+    for r in rows:
+        cands = by_unit.get(r.get("id", ""), [])
+        if not cands:
+            continue
+        pref_pid = r.get("penjualan_id")
+        chosen = next((c for c in cands if c.get("penjualan_id") == pref_pid), None)
+        if not chosen:
+            chosen = max(cands, key=lambda c: penj_map[c["penjualan_id"]].get("waktu") or "")
+        pj = penj_map[chosen["penjualan_id"]]
+        pel_id = pj.get("pelanggan_id")
+        r["harga_laku"] = chosen.get("harga_deal")
+        r["no_nota"] = pj.get("no_nota")
+        r["tgl_jual"] = pj.get("tanggal") or pj.get("waktu")
+        r["penjualan_id"] = pj.get("id")
+        pel = bakul_map.get(pel_id) if pel_id else None
+        r["bakul_nama"] = pel[0] if pel else None
+        r["pembeli_jenis"] = pel[1] if pel else None
 
 
 @router.get("/stok/unit")
@@ -39,8 +124,11 @@ async def list_unit(cabang_id: str, status: str = "aktif", jenis_lokasi: str = "
     if tipe_id:
         p["tipe_id"] = f"eq.{tipe_id}"
     if q:
-        p["or"] = _q_or(q)
-    return strip_hpp(m, await supa.select("stok_unit", p))
+        _apply_q(p, q)
+    rows = await supa.select("stok_unit", p)
+    if not _is_kasir(m) and status == "Terjual" and rows:
+        await _attach_penjualan(rows)
+    return strip_hpp(m, rows)
 
 
 @router.get("/stok/qty")
@@ -69,7 +157,7 @@ async def cabang_lain(q: str = "", m: dict = Depends(current_member)):
          "cabang_id": supa.in_list(others), "status_stok": "in.(Ready,\"Di Gudang / Belum Siap Jual\")", "kunci_dokumen": "is.null",
          "limit": "2000"}
     if q:
-        p["or"] = _q_or(q)
+        _apply_q(p, q)
     units = await supa.select("stok_unit", p)
     agg: dict = {}
     for u in units:

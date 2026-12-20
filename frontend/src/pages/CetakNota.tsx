@@ -32,6 +32,53 @@ function Kop({ p, small }: { p: Penjualan; small?: boolean }) {
   );
 }
 
+type NotaLine = {
+  key: string;
+  nama_item: string;
+  keterangan_spek: string | null;
+  satuan: string | null;
+  harga_deal: number;
+  qty: number;
+  subtotal: number;
+  ns_list: string[];
+};
+
+function groupNotaItems(items: Penjualan["items"]): NotaLine[] {
+  const map = new Map<string, NotaLine>();
+  const out: NotaLine[] = [];
+  for (const i of items) {
+    const jenis = (i as { jenis_item?: string }).jenis_item ?? "";
+    const key = [
+      jenis.trim().toUpperCase(),
+      (i.nama_item ?? "").trim().toUpperCase(),
+      (i.keterangan_spek ?? "").trim().toUpperCase(),
+      (i.satuan ?? "").trim().toUpperCase(),
+      Number(i.harga_deal),
+    ].join("|");
+    let g = map.get(key);
+    if (!g) {
+      g = {
+        key: `${key}|${i.id}`,
+        nama_item: i.nama_item,
+        keterangan_spek: i.keterangan_spek ?? null,
+        satuan: i.satuan ?? null,
+        harga_deal: Number(i.harga_deal),
+        qty: 0,
+        subtotal: 0,
+        ns_list: [],
+      };
+      map.set(key, g);
+      out.push(g);
+    }
+    g.qty = Number((g.qty + Number(i.qty)).toFixed(2));
+    g.subtotal += Number(i.subtotal);
+    if (i.no_seri_garansi && !g.ns_list.includes(i.no_seri_garansi)) {
+      g.ns_list.push(i.no_seri_garansi);
+    }
+  }
+  return out;
+}
+
 function NotaBesar({ p, copy }: { p: Penjualan; copy: boolean }) {
   const sales = [p.sales1, p.sales2].filter(Boolean).join(" / ");
   return (
@@ -52,16 +99,16 @@ function NotaBesar({ p, copy }: { p: Penjualan; copy: boolean }) {
       <table className="mt-1 w-full border-collapse">
         <thead><tr className="border-b border-black text-left"><th className="w-6 py-0.5">No</th><th>Nama Barang / Spesifikasi</th><th className="w-12 text-right">Qty</th><th className="w-28 text-right">Harga</th><th className="w-28 text-right">Jumlah</th></tr></thead>
         <tbody>
-          {p.items.map((i) => (
-            <tr key={i.id} className="align-top">
-              <td className="py-0.5">{i.urut}</td>
+          {groupNotaItems(p.items).map((g, idx) => (
+            <tr key={g.key} className="align-top">
+              <td className="py-0.5">{idx + 1}</td>
               <td>
-                <b>{i.nama_item}</b>{i.keterangan_spek ? ` — ${i.keterangan_spek}` : ""}
-                {i.no_seri_garansi && <div className="font-mono text-[8pt]">NS: {i.no_seri_garansi}</div>}
+                <b>{g.nama_item}</b>{g.keterangan_spek ? ` — ${g.keterangan_spek}` : ""}
+                {g.ns_list.length > 0 && <div className="font-mono text-[8pt]">NS: {g.ns_list.join(", ")}</div>}
               </td>
-              <td className="text-right">{i.qty} {i.satuan === "Unit" ? "" : i.satuan}</td>
-              <td className="text-right">{rupiah(i.harga_deal)}</td>
-              <td className="text-right">{rupiah(i.subtotal)}</td>
+              <td className="text-right">{g.qty} {g.satuan === "Unit" ? "" : (g.satuan ?? "")}</td>
+              <td className="text-right">{rupiah(g.harga_deal)}</td>
+              <td className="text-right">{rupiah(g.subtotal)}</td>
             </tr>
           ))}
         </tbody>
@@ -93,11 +140,11 @@ function NotaKecil({ p, copy, width }: { p: Penjualan; copy: boolean; width: 58 
         <div>Pembeli: {p.nama_pembeli}</div>
         <div>{p.pengiriman}{sales ? ` · Sales ${sales}` : ""}</div>
       </div>
-      {p.items.map((i) => (
-        <div key={i.id} className="mb-0.5">
-          <div>{i.nama_item}</div>
-          {i.no_seri_garansi && <div>NS: {i.no_seri_garansi}</div>}
-          <div className="flex justify-between"><span>{i.qty} x {rupiah(i.harga_deal)}</span><span>{rupiah(i.subtotal)}</span></div>
+      {groupNotaItems(p.items).map((g) => (
+        <div key={g.key} className="mb-0.5">
+          <div>{g.nama_item}</div>
+          {g.ns_list.length > 0 && <div>NS: {g.ns_list.join(", ")}</div>}
+          <div className="flex justify-between"><span>{g.qty} x {rupiah(g.harga_deal)}</span><span>{rupiah(g.subtotal)}</span></div>
         </div>
       ))}
       <div className="mt-1 border-t border-dashed border-black pt-1">

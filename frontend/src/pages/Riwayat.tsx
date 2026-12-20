@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Printer, Search } from "lucide-react";
@@ -101,11 +102,14 @@ function Detail({ id, onClose }: { id: string | null; onClose: () => void }) {
 export default function Riwayat() {
   const { cabangId } = useCabang();
   const today = useQuery({ queryKey: ["today"], queryFn: () => apiGet<{ tanggal: string }>("/today") }).data?.tanggal ?? "";
+  const [sp] = useSearchParams();
+  const initNota = sp.get("nota") ?? "";
+  const initOpen = sp.get("open") || null;
   const [tgl, setTgl] = useState<string | null>(null);
-  const [q, setQ] = useState("");
-  const [term, setTerm] = useState("");
+  const [q, setQ] = useState(initNota);
+  const [term, setTerm] = useState(initNota);
   const [kartu, setKartu] = useState(false);
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(initOpen);
   const [pelId, setPelId] = useState("");
   const tanggal = tgl ?? (kartu || term ? "" : today);
   const list = useQuery({

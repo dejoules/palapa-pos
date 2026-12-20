@@ -1,4 +1,5 @@
 ﻿import { Fragment, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, PackagePlus, Printer, Scissors, Search, Shuffle } from "lucide-react";
@@ -155,6 +156,7 @@ export default function Stok() {
   const { cabangId, can, canHpp, isKasir } = useCabang();
   const qc = useQueryClient();
   const [status, setStatus] = useState("aktif");
+  const isTerjual = !isKasir && status === "Terjual";
   const [jenisLok, setJenisLok] = useState("");
   const [katFilter, setKatFilter] = useState("");
   const [viewMode, setViewMode] = useState<"grouped" | "flat">("grouped");
@@ -230,6 +232,18 @@ export default function Stok() {
         case "masuk":
           cmp = new Date(a.tgl_masuk).getTime() - new Date(b.tgl_masuk).getTime();
           break;
+        case "harga_laku":
+          cmp = (a.harga_laku ?? -Infinity) - (b.harga_laku ?? -Infinity);
+          break;
+        case "bakul":
+          cmp = (a.bakul_nama ?? "").localeCompare(b.bakul_nama ?? "", "id", { numeric: true, sensitivity: "base" });
+          break;
+        case "no_nota":
+          cmp = (a.no_nota ?? "").localeCompare(b.no_nota ?? "", "id", { numeric: true, sensitivity: "base" });
+          break;
+        case "tgl_jual":
+          cmp = (a.tgl_jual ? new Date(a.tgl_jual).getTime() : -Infinity) - (b.tgl_jual ? new Date(b.tgl_jual).getTime() : -Infinity);
+          break;
       }
       return cmp !== 0 ? cmp * dir : byNoStok;
     });
@@ -242,7 +256,7 @@ export default function Stok() {
       const katKode = (u as unknown as { kategori_kode?: string }).kategori_kode || u.no_stok.split("-")[0] || "-";
       const namaBarang = `${u.merk_nama ?? ""} ${u.seri_barang}`.trim();
       const spek = u.keterangan_spek ?? "";
-      const key = `${katKode}|${namaBarang}|${spek}`;
+      const key = (u as StokUnit & { tipe_id?: string }).tipe_id || `${katKode}|${namaBarang}|${spek}`;
       let g = map.get(key);
       if (!g) {
         g = { key, katKode, namaBarang, spek, items: [], tokoCount: 0, gudangCount: 0, gudangRincian: "", minHpp: Infinity, maxHpp: -Infinity, kodeModals: [] };
@@ -310,6 +324,46 @@ export default function Stok() {
     setSel((s) => (allSelected ? s.filter((id) => !ids.includes(id)) : Array.from(new Set([...s, ...ids]))));
   };
   const toggleExpand = (key: string) => setExpanded((e) => ({ ...e, [key]: !e[key] }));
+  const groupColSpan = (can("cetak_label") ? 1 : 0) + 7 + (canHpp ? 1 : 0);
+  const flatColSpan = (can("cetak_label") ? 1 : 0) + 7 + (canHpp ? 1 : 0) + (isTerjual ? 4 : 0);
+  const jenisBadgeCls = (jenis?: string | null) => {
+    switch (jenis) {
+      case "Bakul":
+        return "border-amber-300 bg-amber-50 text-amber-800";
+      case "Instansi":
+        return "border-sky-300 bg-sky-50 text-sky-800";
+      case "Pelanggan":
+        return "border-emerald-300 bg-emerald-50 text-emerald-800";
+      default:
+        return "border-slate-300 bg-slate-50 text-slate-700";
+    }
+  };
+  const renderPembeli = (nama?: string | null, jenis?: string | null) =>
+    nama ? (
+      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+        <span className="text-xs">{nama}</span>
+        {jenis && (
+          <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium leading-none ${jenisBadgeCls(jenis)}`}>
+            {jenis}
+          </span>
+        )}
+      </span>
+    ) : (
+      <span className="text-xs text-muted-foreground">-</span>
+    );
+  const renderNotaLink = (u: StokUnit) =>
+    u.no_nota && u.penjualan_id ? (
+      <Link
+        to={`/penjualan?nota=${encodeURIComponent(u.no_nota)}&open=${encodeURIComponent(u.penjualan_id)}`}
+        onClick={(e) => e.stopPropagation()}
+        className="font-mono text-xs text-primary underline underline-offset-2 hover:opacity-80"
+        data-testid={`stok-nota-${u.no_stok}`}
+      >
+        {u.no_nota}
+      </Link>
+    ) : (
+      <span className="text-xs text-muted-foreground">-</span>
+    );
 
   return (
     <div>
@@ -339,7 +393,7 @@ export default function Stok() {
               </SelectContent>
             </Select>
             {!isKasir && <>
-              <Select value={status} onValueChange={(v: string) => setStatus(v)}>
+              <Select value={status} onValueChange={(v: string) => { setStatus(v); setSel([]); setPindah(""); }}>
                 <SelectTrigger className="w-52" data-testid="stok-filter-status"><SelectValue>{(v) => (v === "aktif" ? "Semua (belum terjual)" : (v as string))}</SelectValue></SelectTrigger>
                 <SelectContent>{STATUS.map((s) => <SelectItem key={s} value={s}>{s === "aktif" ? "Semua (belum terjual)" : s}</SelectItem>)}</SelectContent>
               </Select>
@@ -355,11 +409,13 @@ export default function Stok() {
               <div className="ml-auto flex flex-wrap items-center gap-2">
                 <span className="text-sm text-muted-foreground">{sel.length} dipilih</span>
                 <Button size="sm" onClick={() => { openPrint(`/cetak/label?ids=${sel.join(",")}`); setSel([]); }} data-testid="stok-print-labels"><Printer className="size-4" /> Cetak Label</Button>
-                <Select value={pindah} onValueChange={(v: string) => setPindah(v)}>
-                  <SelectTrigger size="sm" className="w-44" data-testid="stok-move-target"><SelectValue>{(v) => gudang.find((g) => g.id === v)?.nama_lokasi ?? "Pindah ke gudang…"}</SelectValue></SelectTrigger>
-                  <SelectContent>{gudang.map((g) => <SelectItem key={g.id} value={g.id}>{g.nama_lokasi}</SelectItem>)}</SelectContent>
-                </Select>
-                <Button size="sm" variant="outline" disabled={!pindah || pindahM.isPending} onClick={() => pindahM.mutate()} data-testid="stok-move-submit"><Shuffle className="size-4" /> Pindah</Button>
+                {!isTerjual && <>
+                  <Select value={pindah} onValueChange={(v: string) => setPindah(v)}>
+                    <SelectTrigger size="sm" className="w-44" data-testid="stok-move-target"><SelectValue>{(v) => gudang.find((g) => g.id === v)?.nama_lokasi ?? "Pindah ke gudang…"}</SelectValue></SelectTrigger>
+                    <SelectContent>{gudang.map((g) => <SelectItem key={g.id} value={g.id}>{g.nama_lokasi}</SelectItem>)}</SelectContent>
+                  </Select>
+                  <Button size="sm" variant="outline" disabled={!pindah || pindahM.isPending} onClick={() => pindahM.mutate()} data-testid="stok-move-submit"><Shuffle className="size-4" /> Pindah</Button>
+                </>}
               </div>
             )}
           </div>
@@ -379,9 +435,9 @@ export default function Stok() {
                   {canHpp && <SortHead label="HPP" align="right" active={groupSort?.key === "hpp"} dir={groupSort?.dir} onClick={() => toggleGroupSort("hpp")} />}
                 </TableRow></TableHeader>
                 <TableBody data-testid="stok-unit-grouped-table">
-                  {units.isLoading && <TableRow><TableCell colSpan={9} className="text-muted-foreground">Memuat…</TableCell></TableRow>}
-                  {units.isError && <TableRow><TableCell colSpan={9} className="text-destructive">{errMsg(units.error)}</TableCell></TableRow>}
-                  {!units.isLoading && !groups.length && <TableRow><TableCell colSpan={9} className="text-muted-foreground">Belum ada stok unit.</TableCell></TableRow>}
+                  {units.isLoading && <TableRow><TableCell colSpan={groupColSpan} className="text-muted-foreground">Memuat…</TableCell></TableRow>}
+                  {units.isError && <TableRow><TableCell colSpan={groupColSpan} className="text-destructive">{errMsg(units.error)}</TableCell></TableRow>}
+                  {!units.isLoading && !groups.length && <TableRow><TableCell colSpan={groupColSpan} className="text-muted-foreground">Belum ada stok unit.</TableCell></TableRow>}
                   {groups.map((g) => {
                     const isOpen = !!expanded[g.key];
                     const allSel = g.items.length > 0 && g.items.every((it) => sel.includes(it.id));
@@ -410,7 +466,7 @@ export default function Stok() {
                         </TableRow>
                         {isOpen && (
                           <TableRow className="bg-muted/20 hover:bg-muted/20">
-                            <TableCell colSpan={9} className="p-2 pl-8">
+                            <TableCell colSpan={groupColSpan} className="p-2 pl-8">
                               <div className="rounded-md border bg-background">
                                 <Table>
                                   <TableHeader><TableRow>
@@ -423,6 +479,10 @@ export default function Stok() {
                                     <SortHead label="Kode Modal" active={unitSort?.key === "kode_modal"} dir={unitSort?.dir} onClick={() => toggleUnitSort("kode_modal")} />
                                     {canHpp && <SortHead label="HPP" align="right" active={unitSort?.key === "hpp"} dir={unitSort?.dir} onClick={() => toggleUnitSort("hpp")} />}
                                     <SortHead label="Masuk" active={unitSort?.key === "masuk"} dir={unitSort?.dir} onClick={() => toggleUnitSort("masuk")} />
+                                    {isTerjual && <SortHead label="Harga Laku" align="right" active={unitSort?.key === "harga_laku"} dir={unitSort?.dir} onClick={() => toggleUnitSort("harga_laku")} />}
+                                    {isTerjual && <SortHead label="Pembeli" active={unitSort?.key === "bakul"} dir={unitSort?.dir} onClick={() => toggleUnitSort("bakul")} />}
+                                    {isTerjual && <SortHead label="No. Nota" active={unitSort?.key === "no_nota"} dir={unitSort?.dir} onClick={() => toggleUnitSort("no_nota")} />}
+                                    {isTerjual && <SortHead label="Tgl Jual" active={unitSort?.key === "tgl_jual"} dir={unitSort?.dir} onClick={() => toggleUnitSort("tgl_jual")} />}
                                   </TableRow></TableHeader>
                                   <TableBody>
                                     {g.items.map((u) => (
@@ -436,6 +496,10 @@ export default function Stok() {
                                         <TableCell className="font-mono text-xs">{u.kode_modal_unit}</TableCell>
                                         {canHpp && <TableCell className="tnum text-right text-xs">{rupiah(u.hpp_beli)}</TableCell>}
                                         <TableCell className="tnum text-xs text-muted-foreground">{tglWIB(u.tgl_masuk)}</TableCell>
+                                        {isTerjual && <TableCell className="tnum text-right text-xs font-medium">{u.harga_laku != null ? rupiah(u.harga_laku) : "-"}</TableCell>}
+                                        {isTerjual && <TableCell className="text-xs">{renderPembeli(u.bakul_nama, u.pembeli_jenis)}</TableCell>}
+                                        {isTerjual && <TableCell>{renderNotaLink(u)}</TableCell>}
+                                        {isTerjual && <TableCell className="tnum text-xs text-muted-foreground">{u.tgl_jual ? tglWIB(u.tgl_jual) : "-"}</TableCell>}
                                       </TableRow>
                                     ))}
                                   </TableBody>
@@ -463,11 +527,15 @@ export default function Stok() {
                   <SortHead label="Kode Modal" active={unitSort?.key === "kode_modal"} dir={unitSort?.dir} onClick={() => toggleUnitSort("kode_modal")} />
                   {canHpp && <SortHead label="HPP" align="right" active={unitSort?.key === "hpp"} dir={unitSort?.dir} onClick={() => toggleUnitSort("hpp")} />}
                   <SortHead label="Masuk" active={unitSort?.key === "masuk"} dir={unitSort?.dir} onClick={() => toggleUnitSort("masuk")} />
+                  {isTerjual && <SortHead label="Harga Laku" align="right" active={unitSort?.key === "harga_laku"} dir={unitSort?.dir} onClick={() => toggleUnitSort("harga_laku")} />}
+                  {isTerjual && <SortHead label="Pembeli" active={unitSort?.key === "bakul"} dir={unitSort?.dir} onClick={() => toggleUnitSort("bakul")} />}
+                  {isTerjual && <SortHead label="No. Nota" active={unitSort?.key === "no_nota"} dir={unitSort?.dir} onClick={() => toggleUnitSort("no_nota")} />}
+                  {isTerjual && <SortHead label="Tgl Jual" active={unitSort?.key === "tgl_jual"} dir={unitSort?.dir} onClick={() => toggleUnitSort("tgl_jual")} />}
                 </TableRow></TableHeader>
                 <TableBody data-testid="stok-unit-table">
-                  {units.isLoading && <TableRow><TableCell colSpan={9} className="text-muted-foreground">Memuat…</TableCell></TableRow>}
-                  {units.isError && <TableRow><TableCell colSpan={9} className="text-destructive">{errMsg(units.error)}</TableCell></TableRow>}
-                  {!units.isLoading && !rows.length && <TableRow><TableCell colSpan={9} className="text-muted-foreground">Belum ada stok unit.</TableCell></TableRow>}
+                  {units.isLoading && <TableRow><TableCell colSpan={flatColSpan} className="text-muted-foreground">Memuat…</TableCell></TableRow>}
+                  {units.isError && <TableRow><TableCell colSpan={flatColSpan} className="text-destructive">{errMsg(units.error)}</TableCell></TableRow>}
+                  {!units.isLoading && !rows.length && <TableRow><TableCell colSpan={flatColSpan} className="text-muted-foreground">Belum ada stok unit.</TableCell></TableRow>}
                   {rows.map((u) => (
                     <TableRow key={u.id} data-testid={`stok-row-${u.no_stok}`}>
                       {can("cetak_label") && <TableCell><Checkbox checked={sel.includes(u.id)} onCheckedChange={() => toggle(u.id)} data-testid={`stok-select-${u.no_stok}`} /></TableCell>}
@@ -479,6 +547,10 @@ export default function Stok() {
                       <TableCell className="font-mono text-xs">{u.kode_modal_unit}</TableCell>
                       {canHpp && <TableCell className="tnum text-right text-sm">{rupiah(u.hpp_beli)}</TableCell>}
                       <TableCell className="tnum text-xs text-muted-foreground">{tglWIB(u.tgl_masuk)}</TableCell>
+                      {isTerjual && <TableCell className="tnum text-right text-xs font-medium">{u.harga_laku != null ? rupiah(u.harga_laku) : "-"}</TableCell>}
+                      {isTerjual && <TableCell className="text-xs">{renderPembeli(u.bakul_nama, u.pembeli_jenis)}</TableCell>}
+                      {isTerjual && <TableCell>{renderNotaLink(u)}</TableCell>}
+                      {isTerjual && <TableCell className="tnum text-xs text-muted-foreground">{u.tgl_jual ? tglWIB(u.tgl_jual) : "-"}</TableCell>}
                     </TableRow>
                   ))}
                 </TableBody>

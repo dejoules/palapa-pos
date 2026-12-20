@@ -42,6 +42,7 @@ export interface StokUnit {
   lokasi_id: string; status_stok: string; kunci_dokumen: string | null; booked_nama: string | null; hpp_beli?: number;
   kode_modal_unit: string; harga_jual: number | null; is_display: boolean; status_cetak: string; tgl_masuk: string;
   no_seri_garansi: string | null; ns_terkunci: boolean; status_kartu_garansi: string;
+  penjualan_id?: string | null; harga_laku?: number | null; no_nota?: string | null; tgl_jual?: string | null; bakul_nama?: string | null; pembeli_jenis?: string | null;
   lokasi: { nama_lokasi: string; jenis: "Toko" | "Gudang" };
   supplier?: { nama_supplier: string; perjanjian_retur: string | null } | null;
   is_nota_besar?: boolean; saran?: boolean;

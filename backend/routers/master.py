@@ -1,3 +1,4 @@
+import re
 """Generic master-data CRUD (soft delete via `aktif`, never hard delete)."""
 from fastapi import APIRouter, Depends, HTTPException, Request
 
@@ -59,6 +60,8 @@ def _clean(cfg: dict, body: dict) -> dict:
     for k in cfg.get("upper", []):
         if isinstance(data.get(k), str):
             data[k] = data[k].strip().upper()
+            if k == "seri_barang":
+                data[k] = re.sub(r"\s+", " ", data[k])
     for k, v in list(data.items()):
         if v == "":
             data[k] = None
@@ -110,8 +113,13 @@ async def update_master(entity: str, row_id: str, request: Request, m: dict = De
         if "hpp_pl_terbaru" in data and not (m["role"] == "Owner" or m.get("can_view_hpp")):
             data.pop("hpp_pl_terbaru")
         old = await supa.select_one("master_tipe", {"id": f"eq.{row_id}"})
-        if old and "mode_pelacakan" in data and data["mode_pelacakan"] != old["mode_pelacakan"] and old["punya_transaksi"]:
-            raise HTTPException(status_code=409, detail="Mode pelacakan terkunci (sudah ada transaksi). Owner: gunakan Migrasi Mode.")
+        if old and old.get("punya_transaksi"):
+            if "mode_pelacakan" in data and data["mode_pelacakan"] != old["mode_pelacakan"]:
+                raise HTTPException(status_code=409, detail="Mode pelacakan terkunci (sudah ada transaksi). Owner: gunakan Migrasi Mode.")
+            if (("kategori_id" in data and data["kategori_id"] != old["kategori_id"])
+                    or ("merk_id" in data and data["merk_id"] != old["merk_id"])
+                    or ("seri_barang" in data and data["seri_barang"] != old["seri_barang"])):
+                raise HTTPException(status_code=409, detail="Kategori, merk, dan seri barang terkunci karena tipe sudah memiliki transaksi.")
     rows = await supa.update(cfg["table"], {"id": f"eq.{row_id}"}, data)
     if not rows:
         raise HTTPException(status_code=404, detail="Data tidak ditemukan")
