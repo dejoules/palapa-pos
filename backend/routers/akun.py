@@ -6,7 +6,9 @@ import requests
 from fastapi import APIRouter, Depends, HTTPException, Response
 from starlette.concurrency import run_in_threadpool
 
+from pydantic import BaseModel
 from lib import supa
+from lib.stok_alert import invalid_emails, parse_emails, send_email_sync, smtp_status
 from lib.auth import (PERMS, ROLE_DEFAULTS, allowed_cabang, audit, current_member, get_member, has_perm, pin_ok,
                       require_owner)
 from models.schemas import CetakIn, KodeModalIn, PinUbahIn, SetupIn, UserUpdateIn
@@ -140,3 +142,71 @@ async def unduh_source(o: dict = Depends(require_owner)):
     await audit(o, "UNDUH_SOURCE_CODE", "source", None, {"bytes": len(data)})
     return Response(content=data, media_type="application/zip",
                     headers={"Content-Disposition": 'attachment; filename="palapa-pos.zip"'})
+
+class NotifIn(BaseModel):
+    notif_stok_aktif: bool = False
+    email_penerima: str = ""
+
+
+class NotifTesIn(BaseModel):
+    email_penerima: str | None = None
+
+
+@router.get("/pengaturan/notifikasi")
+async def get_notifikasi(o: dict = Depends(require_owner)):
+    row = await supa.select_one("pengaturan_notifikasi", {"id": "eq.1"})
+    if not row:
+        row = {"id": 1, "notif_stok_aktif": False, "email_penerima": ""}
+    return {
+        "notif_stok_aktif": bool(row.get("notif_stok_aktif")),
+        "email_penerima": row.get("email_penerima") or "",
+        "smtp": smtp_status(),
+    }
+
+
+@router.put("/pengaturan/notifikasi")
+async def put_notifikasi(body: NotifIn, o: dict = Depends(require_owner)):
+    raw = (body.email_penerima or "").strip()
+    bad = invalid_emails(raw)
+    if bad:
+        raise HTTPException(status_code=400, detail=f"Format email tidak valid: {', '.join(bad)}")
+    emails = parse_emails(raw)
+    if body.notif_stok_aktif and not emails:
+        raise HTTPException(status_code=400, detail="Isi minimal 1 email penerima sebelum mengaktifkan notifikasi")
+    clean = ", ".join(emails)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    ex = await supa.select_one("pengaturan_notifikasi", {"id": "eq.1"})
+    if ex:
+        await supa.update("pengaturan_notifikasi", {"id": "eq.1"}, {"notif_stok_aktif": body.notif_stok_aktif, "email_penerima": clean, "updated_at": now_iso})
+    else:
+        await supa.insert("pengaturan_notifikasi", {"id": 1, "notif_stok_aktif": body.notif_stok_aktif, "email_penerima": clean, "updated_at": now_iso})
+    await audit(o, "UBAH_NOTIFIKASI_STOK", "pengaturan_notifikasi", "1", {"aktif": body.notif_stok_aktif, "email_penerima": clean})
+    return {"ok": True, "notif_stok_aktif": body.notif_stok_aktif, "email_penerima": clean, "smtp": smtp_status()}
+
+
+@router.post("/pengaturan/notifikasi/tes")
+async def tes_notifikasi(body: NotifTesIn, o: dict = Depends(require_owner)):
+    st = smtp_status()
+    if not st["configured"]:
+        raise HTTPException(status_code=400, detail="SMTP belum dikonfigurasi. Isi SMTP_HOST, SMTP_PORT, SMTP_USER, dan SMTP_PASSWORD di backend/.env lalu restart server.")
+    raw = body.email_penerima
+    if raw is None:
+        row = await supa.select_one("pengaturan_notifikasi", {"id": "eq.1"})
+        raw = (row or {}).get("email_penerima") or ""
+    bad = invalid_emails(raw)
+    if bad:
+        raise HTTPException(status_code=400, detail=f"Format email tidak valid: {', '.join(bad)}")
+    recipients = parse_emails(raw)
+    if not recipients:
+        raise HTTPException(status_code=400, detail="Isi minimal 1 email penerima terlebih dahulu")
+    waktu = datetime.now(timezone.utc).isoformat()
+    ok, msg = await run_in_threadpool(
+        send_email_sync,
+        recipients,
+        "[TES] Notifikasi Stok Menipis Palapa POS",
+        f"Ini adalah email uji coba dari sistem Palapa POS.\nPengirim: {st['sender']}\nWaktu UTC: {waktu}\nJika email ini masuk, notifikasi stok menipis & habis siap digunakan.",
+        f"<p>Ini adalah <b>email uji coba</b> dari sistem <b>Palapa POS</b>.</p><p>Pengirim: {st['sender']}<br>Jika email ini masuk, notifikasi stok menipis &amp; habis siap digunakan.</p>",
+    )
+    if not ok:
+        raise HTTPException(status_code=500, detail=f"Gagal mengirim email: {msg}")
+    return {"ok": True, "dikirim_ke": recipients}

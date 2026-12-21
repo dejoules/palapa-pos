@@ -1,6 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 
 from lib import supa
+from lib.stok_alert import evaluate_and_notify
 from lib.auth import allowed_cabang, assert_cabang, audit, current_member, pin_ok, require_perm, strip_hpp
 from lib.dates import today_iso
 from models.schemas import KartuGaransiIn, NsIn, PenjualanIn
@@ -59,13 +60,16 @@ async def pos_cari(cabang_id: str, q: str = "", gudang: bool = False, m: dict = 
 
 
 @router.post("/pos/penjualan")
-async def simpan_penjualan(body: PenjualanIn, m: dict = Depends(require_perm("pos"))):
+async def simpan_penjualan(body: PenjualanIn, bg: BackgroundTasks, m: dict = Depends(require_perm("pos"))):
     await assert_cabang(m, body.cabang_id)
     if body.format_nota == "Nota Besar" and not (body.nama_pembeli and body.hp_pembeli and body.alamat_pembeli):
         raise HTTPException(status_code=400, detail="Nota Besar wajib Nama Pembeli, No. HP, dan Alamat")
     ok = await pin_ok(body.owner_pin)
     data = body.model_dump(exclude={"owner_pin"})  # PIN tidak pernah diteruskan / dicatat
-    return await supa.rpc("rpc_simpan_penjualan", {"p_actor": m["id"], "p_data": data, "p_pin_ok": ok})
+    res = await supa.rpc("rpc_simpan_penjualan", {"p_actor": m["id"], "p_data": data, "p_pin_ok": ok})
+    no_nota = res.get("no_nota") if isinstance(res, dict) else None
+    bg.add_task(evaluate_and_notify, body.cabang_id, [it.model_dump() for it in body.items], is_cart_items=True, no_nota=no_nota, notify=True)
+    return res
 
 
 @router.get("/penjualan")

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { Mail, Send } from "lucide-react";
 import { apiGet, apiPost, apiPut, errMsg } from "@/lib/api";
 import { PageHeader } from "@/components/common";
 import type { PengaturanCetak } from "@/lib/types";
@@ -8,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { Checkbox } from "@/components/ui/checkbox";
 
 const DIGITS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"];
 
@@ -19,6 +21,12 @@ export default function Pengaturan() {
   const [c, setC] = useState<PengaturanCetak | null>(null);
   const [rek, setRek] = useState("");
   const [pin, setPin] = useState({ lama: "", baru: "" });
+  const notif = useQuery({
+    queryKey: ["notifikasi"],
+    queryFn: () => apiGet<{ notif_stok_aktif: boolean; email_penerima: string; smtp: { configured: boolean; host: string; port: number; user: string; sender: string } }>("/pengaturan/notifikasi"),
+  });
+  const [notifForm, setNotifForm] = useState({ notif_stok_aktif: false, email_penerima: "" });
+  useEffect(() => { if (notif.data) setNotifForm({ notif_stok_aktif: notif.data.notif_stok_aktif, email_penerima: notif.data.email_penerima }); }, [notif.data]);
   const [dl, setDl] = useState(false);
   useEffect(() => { if (km.data) setHuruf(km.data.huruf); }, [km.data]);
   useEffect(() => { if (ct.data) { setC(ct.data); setRek(ct.data.rekening.map((r) => `${r.bank} | ${r.nama} | ${r.nomor}`).join("\n")); } }, [ct.data]);
@@ -27,6 +35,16 @@ export default function Pengaturan() {
   const saveCt = useMutation({
     mutationFn: () => apiPut("/pengaturan/cetak", { ...c, rekening: rek.split("\n").filter((l) => l.trim()).map((l) => { const [bank, nama, nomor] = l.split("|").map((x) => x.trim()); return { bank, nama: nama ?? "", nomor: nomor ?? "" }; }) }),
     onSuccess: () => { toast.success("Template cetak disimpan"); qc.invalidateQueries({ queryKey: ["cetak"] }); }, onError: (e) => toast.error(errMsg(e)),
+  });
+  const saveNotif = useMutation({
+    mutationFn: () => apiPut("/pengaturan/notifikasi", notifForm),
+    onSuccess: () => { toast.success("Pengaturan notifikasi disimpan"); qc.invalidateQueries({ queryKey: ["notifikasi"] }); },
+    onError: (e) => toast.error(errMsg(e)),
+  });
+  const tesNotif = useMutation({
+    mutationFn: () => apiPost<{ ok: boolean; dikirim_ke: string[] }>("/pengaturan/notifikasi/tes", { email_penerima: notifForm.email_penerima }),
+    onSuccess: (r) => toast.success(`Email tes terkirim ke ${r.dikirim_ke.join(", ")}`),
+    onError: (e) => toast.error(errMsg(e)),
   });
   const savePin = useMutation({ mutationFn: () => apiPost("/pengaturan/pin", { pin_lama: pin.lama, pin_baru: pin.baru }), onSuccess: () => { toast.success("PIN Owner diubah"); setPin({ lama: "", baru: "" }); }, onError: (e) => toast.error(errMsg(e)) });
 
@@ -79,6 +97,48 @@ export default function Pengaturan() {
             <Button onClick={() => saveCt.mutate()} disabled={saveCt.isPending} data-testid="cetak-save">Simpan Template</Button>
           </section>
         )}
+        <section className="space-y-3 rounded-lg border bg-card p-4 xl:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 font-semibold"><Mail className="size-4 text-primary" /> Notifikasi Email Stok Menipis &amp; Habis</h2>
+            {notif.data && (
+              <span className={`rounded border px-2 py-0.5 text-xs font-medium ${notif.data.smtp.configured ? "border-emerald-300 bg-emerald-50 text-emerald-800" : "border-amber-300 bg-amber-50 text-amber-800"}`}>
+                {notif.data.smtp.configured ? `SMTP aktif (${notif.data.smtp.user})` : "SMTP belum diatur di backend/.env"}
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Email dikirim otomatis di latar belakang saat total stok cabang (Toko + semua Gudang, tidak termasuk Booked/DP) turun melewati batas minimum per barang atau mencapai 0. Tidak mengirim spam berulang sebelum stok diisi ulang.
+          </p>
+          {notif.data && !notif.data.smtp.configured && (
+            <div className="rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
+              Tambahkan variabel <code>SMTP_HOST</code>, <code>SMTP_PORT</code>, <code>SMTP_USER</code>, dan <code>SMTP_PASSWORD</code> (App Password Gmail) ke file <code>backend/.env</code>, lalu restart server.
+            </div>
+          )}
+          <div className="flex items-center gap-2">
+            <Checkbox
+              checked={notifForm.notif_stok_aktif}
+              onCheckedChange={(ch) => setNotifForm({ ...notifForm, notif_stok_aktif: !!ch })}
+              data-testid="notif-stok-aktif"
+            />
+            <Label>Aktifkan notifikasi email otomatis ke Owner</Label>
+          </div>
+          <div className="space-y-1">
+            <Label>Email penerima (bisa lebih dari satu, pisahkan dengan koma)</Label>
+            <Input
+              value={notifForm.email_penerima}
+              onChange={(e) => setNotifForm({ ...notifForm, email_penerima: e.target.value })}
+              placeholder="owner@gmail.com, cadangan@gmail.com"
+              className="max-w-xl"
+              data-testid="notif-email-penerima"
+            />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => saveNotif.mutate()} disabled={saveNotif.isPending} data-testid="notif-save">Simpan Notifikasi</Button>
+            <Button type="button" variant="outline" onClick={() => tesNotif.mutate()} disabled={tesNotif.isPending || !notifForm.email_penerima.trim()} data-testid="notif-test">
+              <Send className="size-3.5" /> {tesNotif.isPending ? "Mengirim?" : "Tes Kirim Email"}
+            </Button>
+          </div>
+        </section>
       </div>
     </div>
   );

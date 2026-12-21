@@ -1,7 +1,9 @@
 import re
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 
+from pydantic import BaseModel, Field
 from lib import supa
+from lib.stok_alert import calc_level, compute_stock_snapshot, delete_stok_min, evaluate_and_notify, list_stok_menipis, upsert_stok_min
 from lib.auth import allowed_cabang, assert_cabang, current_member, has_perm, pin_ok, require_perm, strip_hpp, audit
 from models.schemas import AmbilBuatIn, AmbilTerimaIn, BukaSegelIn, LabelIn, PindahGudangIn, StokMasukIn
 
@@ -171,9 +173,11 @@ async def cabang_lain(q: str = "", m: dict = Depends(current_member)):
 
 
 @router.post("/stok/masuk")
-async def stok_masuk(body: StokMasukIn, m: dict = Depends(require_perm("stok_masuk"))):
+async def stok_masuk(body: StokMasukIn, bg: BackgroundTasks, m: dict = Depends(require_perm("stok_masuk"))):
     await assert_cabang(m, body.cabang_id)
-    return await supa.rpc("rpc_stok_masuk", {"p_actor": m["id"], "p_data": body.model_dump()})
+    res = await supa.rpc("rpc_stok_masuk", {"p_actor": m["id"], "p_data": body.model_dump()})
+    bg.add_task(evaluate_and_notify, body.cabang_id, [body.tipe_id], notify=False)
+    return res
 
 
 @router.post("/stok/buka-segel")
@@ -395,3 +399,35 @@ async def terima_ambil(ambil_id: str, body: AmbilTerimaIn, m: dict = Depends(req
     if not body.terima_ids and not body.batal_ids:
         raise HTTPException(status_code=400, detail="Centang minimal 1 item")
     return await supa.rpc("rpc_ambil_terima", {"p_actor": m["id"], "p_data": {"ambil_id": ambil_id, **body.model_dump()}})
+
+class StokMinIn(BaseModel):
+    cabang_id: str
+    tipe_id: str
+    batas_minimum: float | None = Field(default=None, ge=0, le=999999)
+
+
+@router.get("/stok/menipis")
+async def stok_menipis(cabang_id: str, semua: bool = False, m: dict = Depends(current_member)):
+    if _is_kasir(m):
+        raise HTTPException(status_code=403, detail="Tidak punya izin melihat daftar stok menipis")
+    await assert_cabang(m, cabang_id)
+    return await list_stok_menipis(cabang_id, semua=semua)
+
+
+@router.put("/stok/minimum")
+async def set_stok_minimum(body: StokMinIn, m: dict = Depends(current_member)):
+    if _is_kasir(m) or not (m.get("role") == "Owner" or has_perm(m, "stok_masuk") or has_perm(m, "master_data")):
+        raise HTTPException(status_code=403, detail="Tidak punya izin mengatur batas stok minimum")
+    await assert_cabang(m, body.cabang_id)
+    if body.batas_minimum is None:
+        await delete_stok_min(body.cabang_id, body.tipe_id)
+        await audit(m, "HAPUS_STOK_MIN", "stok_minimum_cabang", body.tipe_id, {"cabang_id": body.cabang_id})
+        return {"ok": True, "batas_minimum": None}
+    snap = await compute_stock_snapshot(tipe_ids=[body.tipe_id])
+    if not snap["tipes"]:
+        raise HTTPException(status_code=404, detail="Tipe barang tidak ditemukan atau mode Tidak Dilacak")
+    b = snap["tallies"].get((body.tipe_id, body.cabang_id)) or {"total": 0.0}
+    lvl = calc_level(float(b["total"]), float(body.batas_minimum))
+    await upsert_stok_min(body.cabang_id, body.tipe_id, float(body.batas_minimum), lvl, m["id"])
+    await audit(m, "ATUR_STOK_MIN", "stok_minimum_cabang", body.tipe_id, {"cabang_id": body.cabang_id, "batas_minimum": float(body.batas_minimum), "stok_saat_ini": float(b["total"]), "level": lvl})
+    return {"ok": True, "batas_minimum": float(body.batas_minimum), "last_alert_level": lvl}

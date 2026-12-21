@@ -2,8 +2,8 @@
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, History, PackagePlus, Printer, Scissors, Search, Shuffle } from "lucide-react";
-import { apiGet, apiPost, errMsg, qs } from "@/lib/api";
+import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, History, PackagePlus, Printer, Scissors, Search, Shuffle, X } from "lucide-react";
+import { apiGet, apiPost, apiPut, errMsg, qs } from "@/lib/api";
 import { useCabang } from "@/lib/session";
 import { openPrint, useMaster } from "@/lib/hooks";
 import { usePinRetry } from "@/components/PinDialog";
@@ -395,6 +395,234 @@ function groupLedgerRows(rawRows: LedgerRaw[]): LedgerGroup[] {
   return out;
 }
 
+type MenipisCabangLain = {
+  cabang_id: string;
+  kode_cabang: string;
+  nama_cabang: string;
+  qty_total: number;
+  qty_toko: number;
+  qty_gudang: number;
+  qty_booked: number;
+};
+
+type MenipisItem = {
+  tipe_id: string;
+  nama: string;
+  spek: string | null;
+  kategori_kode: string | null;
+  mode_pelacakan: string;
+  satuan: string;
+  qty_total: number;
+  qty_toko: number;
+  qty_gudang: number;
+  qty_booked: number;
+  qty_dialokasikan: number;
+  batas_minimum: number | null;
+  last_alert_level: number;
+  last_alert_at: string | null;
+  status: "HABIS" | "MENIPIS" | "AMAN" | "BELUM_DIATUR";
+  cabang_lain: MenipisCabangLain[];
+};
+
+type MenipisResp = {
+  items: MenipisItem[];
+  summary: { habis: number; menipis: number; terpantau: number; total_tipe: number };
+};
+
+function fmtQtyMin(v: number | null | undefined): string {
+  if (v == null) return "";
+  return Number.isInteger(v) ? String(v) : String(Number(v.toFixed(2)));
+}
+
+function StokMenipisTab({ cabangId, canEdit }: { cabangId: string; canEdit: boolean }) {
+  const qc = useQueryClient();
+  const [filterMode, setFilterMode] = useState<"alert" | "all">("alert");
+  const [q, setQ] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+
+  const qAll = useQuery({
+    queryKey: ["stok", "menipis", cabangId],
+    queryFn: () => apiGet<MenipisResp>(`/stok/menipis${qs({ cabang_id: cabangId, semua: true })}`),
+    enabled: !!cabangId,
+  });
+
+  const saveMin = useMutation({
+    mutationFn: (p: { tipe_id: string; batas_minimum: number | null }) =>
+      apiPut<{ ok: boolean }>("/stok/minimum", { cabang_id: cabangId, ...p }),
+    onSuccess: async (_r, vars) => {
+      setDrafts((prev) => {
+        const next = { ...prev };
+        delete next[vars.tipe_id];
+        return next;
+      });
+      await qc.invalidateQueries({ queryKey: ["stok", "menipis", cabangId] });
+      toast.success(vars.batas_minimum == null ? "Pemantauan dihapus" : "Batas stok disimpan");
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  });
+
+  const summary = qAll.data?.summary ?? { habis: 0, menipis: 0, terpantau: 0, total_tipe: 0 };
+  const visible = useMemo(() => {
+    const base = qAll.data?.items ?? [];
+    const term = q.trim().toLowerCase();
+    return base.filter((it) => {
+      if (filterMode === "alert" && it.status !== "HABIS" && it.status !== "MENIPIS") return false;
+      if (term) {
+        const hay = `${it.nama} ${it.spek ?? ""} ${it.kategori_kode ?? ""} ${it.mode_pelacakan}`.toLowerCase();
+        if (!hay.includes(term)) return false;
+      }
+      return true;
+    });
+  }, [qAll.data, filterMode, q]);
+
+  const handleSave = (it: MenipisItem) => {
+    const raw = (drafts[it.tipe_id] ?? fmtQtyMin(it.batas_minimum)).trim();
+    if (raw === "") {
+      saveMin.mutate({ tipe_id: it.tipe_id, batas_minimum: null });
+      return;
+    }
+    const num = Number(raw.replace(",", "."));
+    if (!Number.isFinite(num) || num < 0) {
+      toast.error("Batas minimum harus angka 0 atau lebih");
+      return;
+    }
+    saveMin.mutate({ tipe_id: it.tipe_id, batas_minimum: num });
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="rounded border border-red-200 bg-red-50 px-2.5 py-1 font-medium text-red-800">Habis: {summary.habis}</span>
+        <span className="rounded border border-amber-200 bg-amber-50 px-2.5 py-1 font-medium text-amber-800">Menipis: {summary.menipis}</span>
+        <span className="rounded border bg-muted/40 px-2.5 py-1 text-muted-foreground">Dipantau: {summary.terpantau} / {summary.total_tipe} barang</span>
+        <span className="text-muted-foreground">Total cabang = Toko + semua Gudang (tanpa Booked/DP, Terjual, &amp; Retur).</span>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex rounded-md border p-0.5">
+          <Button type="button" size="xs" variant={filterMode === "alert" ? "default" : "ghost"} onClick={() => setFilterMode("alert")} data-testid="menipis-filter-alert">
+            Perlu Kulakan ({summary.habis + summary.menipis})
+          </Button>
+          <Button type="button" size="xs" variant={filterMode === "all" ? "default" : "ghost"} onClick={() => setFilterMode("all")} data-testid="menipis-filter-all">
+            Semua Item / Atur Batas ({summary.total_tipe})
+          </Button>
+        </div>
+        <div className="relative">
+          <Search className="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cari merk / seri / kategori?" className="w-64 pl-8" data-testid="menipis-search" />
+        </div>
+      </div>
+
+      <div className="rounded-lg border bg-card">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Barang</TableHead>
+              <TableHead className="text-right">Stok Cabang Ini</TableHead>
+              <TableHead className="w-48">Batas Min. (Cabang Ini)</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead>Stok Cabang Lain</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody data-testid="stok-menipis-table">
+            {qAll.isLoading && <TableRow><TableCell colSpan={5} className="text-muted-foreground">Memuat?</TableCell></TableRow>}
+            {qAll.isError && <TableRow><TableCell colSpan={5} className="text-destructive">{errMsg(qAll.error)}</TableCell></TableRow>}
+            {!qAll.isLoading && !visible.length && (
+              <TableRow>
+                <TableCell colSpan={5} className="py-6 text-center text-sm text-muted-foreground">
+                  {filterMode === "alert"
+                    ? (summary.terpantau === 0
+                        ? 'Belum ada batas minimum diatur di cabang ini. Klik "Semua Item / Atur Batas" untuk mulai memantau barang.'
+                        : "Semua barang terpantau masih aman di atas batas minimum.")
+                    : "Tidak ada barang yang cocok."}
+                </TableCell>
+              </TableRow>
+            )}
+            {visible.map((it) => {
+              const savedStr = fmtQtyMin(it.batas_minimum);
+              const val = drafts[it.tipe_id] ?? savedStr;
+              const dirty = drafts[it.tipe_id] !== undefined && drafts[it.tipe_id].trim() !== savedStr;
+              const badgeCls =
+                it.status === "HABIS"
+                  ? "border-red-300 bg-red-50 text-red-800"
+                  : it.status === "MENIPIS"
+                    ? "border-amber-300 bg-amber-50 text-amber-800"
+                    : it.status === "AMAN"
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                      : "border-muted bg-muted/40 text-muted-foreground";
+              const statusTxt =
+                it.status === "HABIS" ? "HABIS" : it.status === "MENIPIS" ? "MENIPIS" : it.status === "AMAN" ? "AMAN" : "Tidak dipantau";
+              return (
+                <TableRow key={it.tipe_id} data-testid={`menipis-row-${it.tipe_id}`}>
+                  <TableCell>
+                    <div className="text-sm font-medium">{it.nama}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {it.kategori_kode ? `${it.kategori_kode} ? ` : ""}{it.mode_pelacakan}{it.spek ? ` ? ${it.spek}` : ""}
+                    </div>
+                  </TableCell>
+                  <TableCell className="tnum text-right">
+                    <div className="text-sm font-semibold">{fmtQtyMin(it.qty_total)} <span className="text-xs font-normal text-muted-foreground">{it.satuan}</span></div>
+                    <div className="text-[11px] text-muted-foreground">
+                      T {fmtQtyMin(it.qty_toko)} ? G {fmtQtyMin(it.qty_gudang)}
+                      {it.qty_booked > 0 && <span className="ml-1 text-amber-700">? Booked {fmtQtyMin(it.qty_booked)}</span>}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    {canEdit ? (
+                      <div className="flex items-center gap-1">
+                        <Input
+                          type="number"
+                          min="0"
+                          step={it.mode_pelacakan === "Qty" ? "any" : "1"}
+                          value={val}
+                          placeholder="-"
+                          onChange={(e) => setDrafts((prev) => ({ ...prev, [it.tipe_id]: e.target.value }))}
+                          onKeyDown={(e) => { if (e.key === "Enter") handleSave(it); }}
+                          className="tnum h-8 w-20 text-right text-xs"
+                          data-testid={`menipis-input-${it.tipe_id}`}
+                        />
+                        {dirty && (
+                          <Button type="button" size="xs" disabled={saveMin.isPending} onClick={() => handleSave(it)}>Simpan</Button>
+                        )}
+                        {!dirty && it.batas_minimum != null && (
+                          <Button
+                            type="button"
+                            size="icon-sm"
+                            variant="ghost"
+                            className="size-7 text-muted-foreground hover:text-destructive"
+                            title="Hapus pemantauan"
+                            disabled={saveMin.isPending}
+                            onClick={() => saveMin.mutate({ tipe_id: it.tipe_id, batas_minimum: null })}
+                          >
+                            <X className="size-3.5" />
+                          </Button>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="tnum text-xs">{it.batas_minimum != null ? fmtQtyMin(it.batas_minimum) : "-"}</span>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    <span className={`inline-flex rounded border px-2 py-0.5 text-[11px] font-medium ${badgeCls}`}>{statusTxt}</span>
+                  </TableCell>
+                  <TableCell className="text-xs">
+                    {it.cabang_lain.length ? it.cabang_lain.map((oc) => (
+                      <div key={oc.cabang_id} className="whitespace-nowrap">
+                        <span className="font-medium">{oc.kode_cabang}:</span> {fmtQtyMin(oc.qty_total)}
+                        <span className="text-muted-foreground"> (T {fmtQtyMin(oc.qty_toko)} ? G {fmtQtyMin(oc.qty_gudang)})</span>
+                      </div>
+                    )) : <span className="text-muted-foreground">-</span>}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </div>
+    </div>
+  );
+}
+
 export default function Stok() {
   const { cabangId, can, canHpp, isKasir } = useCabang();
   const qc = useQueryClient();
@@ -663,6 +891,13 @@ export default function Stok() {
   };
   const toggleExpand = (key: string) => setExpanded((e) => ({ ...e, [key]: !e[key] }));
   const canRiwayat = !isKasir && (can("stok_masuk") || can("ambil_barang"));
+  const canAturMin = !isKasir && (can("stok_masuk") || can("master_data"));
+  const menipisSummaryQ = useQuery({
+    queryKey: ["stok", "menipis", cabangId],
+    queryFn: () => apiGet<MenipisResp>(`/stok/menipis${qs({ cabang_id: cabangId, semua: true })}`),
+    enabled: !!cabangId && !isKasir,
+  });
+  const menipisCount = (menipisSummaryQ.data?.summary.habis ?? 0) + (menipisSummaryQ.data?.summary.menipis ?? 0);
   const groupColSpan = (can("cetak_label") ? 1 : 0) + 7 + (canHpp ? 1 : 0);
   const flatColSpan = (can("cetak_label") ? 1 : 0) + 7 + (canHpp ? 1 : 0) + (isTerjual ? 4 : 0);
   const jenisBadgeCls = (jenis?: string | null) => {
@@ -715,6 +950,14 @@ export default function Stok() {
           <TabsTrigger value="unit" data-testid="tab-stok-unit">Mode Unit</TabsTrigger>
           <TabsTrigger value="qty" data-testid="tab-stok-qty">Mode Qty</TabsTrigger>
           <TabsTrigger value="lain" data-testid="tab-stok-lain">Cek Stok Cabang Lain</TabsTrigger>
+          {!isKasir && (
+            <TabsTrigger value="menipis" data-testid="tab-stok-menipis" className="gap-1.5">
+              <AlertTriangle className="size-3.5" /> Stok Menipis
+              {menipisCount > 0 && (
+                <span className="rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">{menipisCount}</span>
+              )}
+            </TabsTrigger>
+          )}
           {can("stok_masuk") && <TabsTrigger value="ledger" data-testid="tab-stok-ledger">Buku Mutasi</TabsTrigger>}
         </TabsList>
 
@@ -1176,6 +1419,11 @@ export default function Stok() {
             )}
           </div>
         </TabsContent>
+        {!isKasir && (
+          <TabsContent value="menipis">
+            <StokMenipisTab cabangId={cabangId} canEdit={canAturMin} />
+          </TabsContent>
+        )}
       </Tabs>
 
       <Dialog open={!!riwayatUnit} onOpenChange={(o) => !o && setRiwayatUnit(null)}>

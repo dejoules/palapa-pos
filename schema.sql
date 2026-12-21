@@ -1253,3 +1253,29 @@ on conflict (id) do nothing;
 
 -- Akun Owner TIDAK dibuat di sini: buka halaman /setup aplikasi dengan token setup sekali pakai.
 -- Selesai.
+
+-- Low stock threshold per branch & email notification settings
+create table if not exists public.stok_minimum_cabang (
+  id uuid primary key default gen_random_uuid(),
+  cabang_id uuid not null references public.master_cabang(id),
+  tipe_id uuid not null references public.master_tipe(id),
+  batas_minimum numeric(12,2) not null check (batas_minimum >= 0),
+  last_alert_level int not null default 0 check (last_alert_level in (0, 1, 2)),
+  last_alert_at timestamptz,
+  updated_by uuid,
+  updated_at timestamptz not null default now(),
+  unique (cabang_id, tipe_id)
+);
+create index if not exists ix_stok_min_cabang on public.stok_minimum_cabang (cabang_id);
+alter table public.stok_minimum_cabang enable row level security;
+
+create table if not exists public.pengaturan_notifikasi (
+  id int primary key default 1 check (id = 1),
+  notif_stok_aktif boolean not null default false,
+  email_penerima text not null default '',
+  updated_at timestamptz not null default now()
+);
+alter table public.pengaturan_notifikasi enable row level security;
+
+grant select, insert, update, delete on table public.stok_minimum_cabang to service_role;
+grant select, insert, update, delete on table public.pengaturan_notifikasi to service_role;
