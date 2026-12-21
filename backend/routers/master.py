@@ -17,7 +17,7 @@ ENTITIES: dict[str, dict] = {
     "supplier": {"table": "master_supplier", "order": "kode_supplier",
                  "fields": ["kode_supplier", "nama_supplier", "kontak", "perjanjian_retur", "aktif"], "upper": ["kode_supplier"]},
     "lokasi": {"table": "master_lokasi", "order": "jenis.desc,nama_lokasi", "fields": ["nama_lokasi", "jenis", "cabang_id", "aktif"]},
-    "metode_bayar": {"table": "master_metode_bayar", "order": "urutan,nama", "fields": ["nama", "jenis", "urutan", "aktif"]},
+    "metode_bayar": {"table": "master_metode_bayar", "order": "urutan,nama", "fields": ["nama", "nama_nota", "jenis", "urutan", "aktif"]},
     "jasa": {"table": "master_jasa", "order": "nama_jasa", "fields": ["nama_jasa", "harga_default", "aktif"]},
     "karyawan": {"table": "master_karyawan", "order": "kode_karyawan", "fields": ["kode_karyawan", "nama", "cabang_id", "aktif"]},
     "pelanggan": {"table": "master_pelanggan", "order": "nama", "perm": "pos", "fields": ["nama", "no_hp", "alamat", "jenis", "aktif"]},
@@ -88,12 +88,46 @@ async def list_master(entity: str, semua: bool = False, m: dict = Depends(curren
     return strip_hpp(m, rows)
 
 
+@router.post("/master/metode_bayar/reorder")
+async def reorder_metode_bayar(request: Request, m: dict = Depends(current_member)):
+    cfg = _cfg("metode_bayar")
+    if not _can_write(m, cfg):
+        raise HTTPException(status_code=403, detail="Tidak punya izin mengubah master ini")
+    body = await request.json()
+    ids = body.get("ids")
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i for i in ids):
+        raise HTTPException(status_code=400, detail="Daftar urutan tidak valid")
+    seen = set()
+    ordered: list[str] = []
+    for rid in ids:
+        if rid not in seen:
+            seen.add(rid)
+            ordered.append(rid)
+    existing = await supa.select(cfg["table"], {"select": "id,urutan", "order": "urutan,nama", "limit": "2000"})
+    cur_map = {r["id"]: r.get("urutan") for r in existing}
+    final_ids = [rid for rid in ordered if rid in cur_map]
+    for r in existing:
+        if r["id"] not in seen:
+            final_ids.append(r["id"])
+    changed = 0
+    for idx, rid in enumerate(final_ids, start=1):
+        if cur_map.get(rid) != idx:
+            await supa.update(cfg["table"], {"id": f"eq.{rid}"}, {"urutan": idx})
+            changed += 1
+    await audit(m, "URUT_METODE_BAYAR", cfg["table"], None, {"ids": final_ids, "changed": changed})
+    return {"ok": True, "count": len(final_ids), "changed": changed}
+
+
 @router.post("/master/{entity}")
 async def create_master(entity: str, request: Request, m: dict = Depends(current_member)):
     cfg = _cfg(entity)
     if not _can_write(m, cfg):
         raise HTTPException(status_code=403, detail="Tidak punya izin mengubah master ini")
     data = _clean(cfg, await request.json())
+    if entity == "metode_bayar" and data.get("urutan") is None:
+        existing = await supa.select(cfg["table"], {"select": "urutan", "limit": "2000"})
+        max_u = max((int(r["urutan"]) for r in existing if r.get("urutan") is not None), default=0)
+        data["urutan"] = max_u + 1
     if entity == "tipe" and "hpp_pl_terbaru" in data and not (m["role"] == "Owner" or m.get("can_view_hpp")):
         data.pop("hpp_pl_terbaru")
     row = (await supa.insert(cfg["table"], data))[0]

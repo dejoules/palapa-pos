@@ -79,6 +79,18 @@ function groupNotaItems(items: Penjualan["items"]): NotaLine[] {
   return out;
 }
 
+function gabungBayarNota(bayar: Penjualan["bayar"]) {
+  const map = new Map<string, { label: string; nominal: number }>();
+  for (const b of bayar) {
+    const label = (b.nama_nota ?? "").trim() || b.metode_nama;
+    const key = label.toLowerCase();
+    const ex = map.get(key);
+    if (ex) ex.nominal += Number(b.nominal) || 0;
+    else map.set(key, { label, nominal: Number(b.nominal) || 0 });
+  }
+  return Array.from(map.values());
+}
+
 function NotaBesar({ p, copy }: { p: Penjualan; copy: boolean }) {
   const sales = [p.sales1, p.sales2].filter(Boolean).join(" / ");
   return (
@@ -93,7 +105,7 @@ function NotaBesar({ p, copy }: { p: Penjualan; copy: boolean }) {
         <div className="text-right">
           <span className="mr-2 rounded border border-black px-1.5 font-bold">{p.pengiriman}</span>
           {sales && <span>Sales: <b>{sales}</b></span>}
-          <div>Bayar: {p.bayar.map((b) => b.metode_nama).join(" + ")}</div>
+          <div>Bayar: {gabungBayarNota(p.bayar).map((b) => b.label).join(" + ")}</div>
         </div>
       </div>
       <table className="mt-1 w-full border-collapse">
@@ -149,7 +161,7 @@ function NotaKecil({ p, copy, width }: { p: Penjualan; copy: boolean; width: 58 
       ))}
       <div className="mt-1 border-t border-dashed border-black pt-1">
         <div className="flex justify-between font-bold"><span>TOTAL</span><span>{rupiah(p.total)}</span></div>
-        {p.bayar.map((b, i) => <div key={i} className="flex justify-between"><span>{b.metode_nama}</span><span>{rupiah(b.nominal)}</span></div>)}
+        {gabungBayarNota(p.bayar).map((b, i) => <div key={i} className="flex justify-between"><span>{b.label}</span><span>{rupiah(b.nominal)}</span></div>)}
         {p.tunai_diserahkan != null && <div className="flex justify-between"><span>Tunai</span><span>{rupiah(p.tunai_diserahkan)}</span></div>}
         {p.kembalian != null && <div className="flex justify-between"><span>Kembali</span><span>{rupiah(p.kembalian)}</span></div>}
       </div>

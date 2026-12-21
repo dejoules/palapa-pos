@@ -110,6 +110,13 @@ async def detail_penjualan(pid: str, m: dict = Depends(current_member)):
         u = units.get(i.get("stok_unit_id") or "")
         i["ns_terkunci"] = bool(u and u["ns_terkunci"])
         i["status_kartu_garansi"] = u["status_kartu_garansi"] if u else None
+    metode_ids = list({b["metode_id"] for b in p.get("bayar") or [] if b.get("metode_id")})
+    mb_map = {}
+    if metode_ids:
+        for mb in await supa.select("master_metode_bayar", {"select": "id,nama_nota", "id": supa.in_list(metode_ids)}):
+            mb_map[mb["id"]] = (mb.get("nama_nota") or "").strip() or None
+    for b in p.get("bayar") or []:
+        b["nama_nota"] = mb_map.get(b.get("metode_id") or "")
     p["pengaturan"] = await supa.select_one("pengaturan_cetak", {"id": "eq.1"})
     return strip_hpp(m, p)
 

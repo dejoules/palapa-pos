@@ -23,7 +23,7 @@ export interface Kategori { id: string; kode: string; nama: string; is_nota_besa
 export interface Merk { id: string; nama_merk: string; kode_merk: string; aktif: boolean }
 export interface Supplier { id: string; kode_supplier: string; nama_supplier: string; kontak: string | null; perjanjian_retur: string | null; aktif: boolean }
 export interface Lokasi { id: string; nama_lokasi: string; jenis: "Toko" | "Gudang"; cabang_id: string | null; aktif: boolean }
-export interface MetodeBayar { id: string; nama: string; jenis: "Tunai" | "Non-Tunai"; urutan: number; aktif: boolean }
+export interface MetodeBayar { id: string; nama: string; nama_nota: string | null; jenis: "Tunai" | "Non-Tunai"; urutan: number; aktif: boolean }
 export interface Jasa { id: string; nama_jasa: string; harga_default: number | null; aktif: boolean }
 export interface Karyawan { id: string; kode_karyawan: string; nama: string; cabang_id: string | null; aktif: boolean }
 export interface Pelanggan { id: string; nama: string; no_hp: string | null; alamat: string | null; jenis: "Pelanggan" | "Bakul" | "Instansi"; aktif: boolean }
@@ -69,7 +69,7 @@ export interface PenjualanItem {
   kode_modal: string | null; dari_gudang: boolean; override_pin: boolean; stok_unit_id: string | null;
   ns_terkunci?: boolean; status_kartu_garansi?: string | null;
 }
-export interface PenjualanBayar { metode_nama: string; nominal: number; jenis?: string }
+export interface PenjualanBayar { metode_nama: string; nama_nota?: string | null; nominal: number; jenis?: string }
 export interface Penjualan {
   id: string; no_nota: string; cabang_id: string; tanggal: string; waktu: string; kasir_nama: string | null;
   pelanggan_id: string | null; nama_pembeli: string; hp_pembeli: string | null; alamat_pembeli: string | null;

@@ -73,6 +73,7 @@ create unique index if not exists ux_lokasi_nama on master_lokasi (nama_lokasi, 
 create table if not exists master_metode_bayar (
   id uuid primary key default gen_random_uuid(),
   nama text not null unique,
+  nama_nota text,
   jenis text not null check (jenis in ('Tunai','Non-Tunai')),
   urutan int not null default 100,
   aktif boolean not null default true,

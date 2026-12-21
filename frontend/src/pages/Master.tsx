@@ -1,7 +1,7 @@
 ﻿import { useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowDown, ArrowUp, ArrowUpDown, Pencil, Plus, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, GripVertical, Pencil, Plus, Search } from "lucide-react";
 import { apiPatch, apiPost, errMsg } from "@/lib/api";
 import { useCabang } from "@/lib/session";
 import { useMaster } from "@/lib/hooks";
@@ -39,7 +39,7 @@ const CONFIG: Record<string, { title: string; owner?: boolean; fields: Field[] }
     { key: "cetak_label_harga", label: "Cetak label harga kecil", type: "bool", table: false }] },
   lokasi: { title: "Lokasi Fisik", fields: [{ key: "nama_lokasi", label: "Nama Lokasi" }, { key: "jenis", label: "Jenis", type: "select", options: ["Gudang", "Toko"] }, { key: "cabang_id", label: "Cabang (wajib utk Toko)", type: "ref", ref: "cabang", refLabel: (r) => String(r.nama_cabang) }] },
   supplier: { title: "Supplier", fields: [{ key: "kode_supplier", label: "Kode" }, { key: "nama_supplier", label: "Nama" }, { key: "kontak", label: "Kontak" }, { key: "perjanjian_retur", label: "Perjanjian Retur" }] },
-  metode_bayar: { title: "Metode Bayar", fields: [{ key: "nama", label: "Nama" }, { key: "jenis", label: "Jenis", type: "select", options: ["Tunai", "Non-Tunai"] }, { key: "urutan", label: "Urutan", type: "number" }] },
+  metode_bayar: { title: "Metode Bayar", fields: [{ key: "nama", label: "Nama" }, { key: "nama_nota", label: "Nama di Nota (opsional)" }, { key: "jenis", label: "Jenis", type: "select", options: ["Tunai", "Non-Tunai"] }] },
   jasa: { title: "Jasa & Ongkir", fields: [{ key: "nama_jasa", label: "Nama Jasa" }, { key: "harga_default", label: "Harga Default", type: "money" }] },
   karyawan: { title: "Karyawan / Sales", fields: [{ key: "kode_karyawan", label: "Kode (JUL, KH…)" }, { key: "nama", label: "Nama" }, { key: "cabang_id", label: "Cabang", type: "ref", ref: "cabang", refLabel: (r) => String(r.nama_cabang) }] },
   pelanggan: { title: "Pelanggan & Bakul", fields: [{ key: "nama", label: "Nama" }, { key: "no_hp", label: "No. HP" }, { key: "alamat", label: "Alamat" }, { key: "jenis", label: "Jenis", type: "select", options: ["Pelanggan", "Bakul", "Instansi"] }] },
@@ -104,7 +104,7 @@ function Editor({ entity, row, onClose }: { entity: string; row: Row | null | "n
               </>}
             </div>
           ))}
-          <div className="flex items-center gap-2 sm:col-span-2"><Checkbox checked={!!f.aktif} onCheckedChange={(c) => setF({ ...f, [x.key]: !!c })} data-testid="master-field-aktif" /><Label>Aktif</Label></div>
+          <div className="flex items-center gap-2 sm:col-span-2"><Checkbox checked={!!f.aktif} onCheckedChange={(c) => setF({ ...f, aktif: !!c })} data-testid="master-field-aktif" /><Label>Aktif</Label></div>
           {lockedMode && isOwner && (
             <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs sm:col-span-2">
               Migrasi mode (Owner + PIN):
@@ -132,6 +132,10 @@ export default function Master() {
   const [edit, setEdit] = useState<Row | null | "new">(null);
   const [sort, setSort] = useState<{ key: string; dir: "asc" | "desc" } | null>(null);
   const [q, setQ] = useState("");
+  const qc = useQueryClient();
+  const [localIds, setLocalIds] = useState<string[] | null>(null);
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
   const cfg = CONFIG[entity];
   const rows = useMaster<Row>(entity, true);
   const katRows = useMaster<Row>("kategori").data ?? [];
@@ -140,6 +144,23 @@ export default function Master() {
   const refs = useMemo<Record<string, Row[]>>(() => ({ kategori: katRows, merk: merkRows, cabang: cabRows }), [katRows, merkRows, cabRows]);
   const writable = cfg.owner ? isOwner : entity === "pelanggan" ? can("pos") : can("master_data");
   const cols = useMemo(() => cfg.fields.filter((x) => x.table !== false && (!x.hpp || canHpp)), [cfg.fields, canHpp]);
+  const isMetode = entity === "metode_bayar";
+  const showOrderCol = isMetode && writable;
+  const canReorder = showOrderCol && !q.trim() && !sort;
+  const colCount = cols.length + (showOrderCol ? 3 : 2);
+
+  const reorderM = useMutation({
+    mutationFn: (ids: string[]) => apiPost<{ ok: boolean; count: number; changed: number }>("/master/metode_bayar/reorder", { ids }),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ["master", "metode_bayar"] });
+      setLocalIds(null);
+      toast.success("Urutan disimpan");
+    },
+    onError: (e) => {
+      setLocalIds(null);
+      toast.error(errMsg(e));
+    },
+  });
 
   const toggleSort = (key: string) =>
     setSort((prev) => (!prev || prev.key !== key ? { key, dir: "asc" } : prev.dir === "asc" ? { key, dir: "desc" } : null));
@@ -170,15 +191,51 @@ export default function Master() {
         return sa.localeCompare(sb, "id", { numeric: true, sensitivity: "base" }) * dir;
       });
     }
+    if (entity === "metode_bayar" && localIds && !q.trim() && !sort) {
+      const pos = new Map(localIds.map((id, i) => [id, i]));
+      list.sort((a, b) => (pos.get(a.id) ?? 9999) - (pos.get(b.id) ?? 9999));
+    }
     return list;
-  }, [rows.data, q, sort, cols, refs, entity]);
+  }, [rows.data, q, sort, cols, refs, entity, localIds]);
+
+  const firstActiveId = useMemo(
+    () => (isMetode && !q.trim() && !sort ? visibleRows.find((r) => r.aktif)?.id ?? null : null),
+    [isMetode, q, sort, visibleRows],
+  );
+  const dragFromIdx = dragId ? visibleRows.findIndex((r) => r.id === dragId) : -1;
+
+  const commitOrder = (nextIds: string[]) => {
+    setLocalIds(nextIds);
+    reorderM.mutate(nextIds);
+  };
+
+  const moveStep = (idx: number, delta: -1 | 1) => {
+    if (!canReorder || reorderM.isPending) return;
+    const toIdx = idx + delta;
+    if (toIdx < 0 || toIdx >= visibleRows.length) return;
+    const next = visibleRows.map((x) => x.id);
+    [next[idx], next[toIdx]] = [next[toIdx], next[idx]];
+    commitOrder(next);
+  };
+
+  const moveById = (fromId: string, toId: string) => {
+    if (!canReorder || reorderM.isPending) return;
+    const ids = visibleRows.map((x) => x.id);
+    const fromIdx = ids.indexOf(fromId);
+    const toIdx = ids.indexOf(toId);
+    if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+    const next = [...ids];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    commitOrder(next);
+  };
 
   return (
     <div>
       <PageHeader title="Master Data" desc="Data yang sudah dipakai transaksi tidak dihapus — cukup nonaktifkan.">
         {writable && <Button onClick={() => setEdit("new")} data-testid="master-add"><Plus className="size-4" /> Tambah {cfg.title}</Button>}
       </PageHeader>
-      <Tabs value={entity} onValueChange={(v) => { setEntity(String(v)); setSort(null); setQ(""); }}>
+      <Tabs value={entity} onValueChange={(v) => { setEntity(String(v)); setSort(null); setQ(""); setLocalIds(null); setDragId(null); setDragOverId(null); }}>
         <TabsList className="mb-3 h-auto flex-wrap">{Object.entries(CONFIG).map(([k, c]) => <TabsTrigger key={k} value={k} data-testid={`master-tab-${k}`}>{c.title}</TabsTrigger>)}</TabsList>
       </Tabs>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -188,10 +245,23 @@ export default function Master() {
         </div>
         {rows.data && <span className="text-xs text-muted-foreground">Menampilkan {visibleRows.length} dari {rows.data.length} data</span>}
       </div>
+      {showOrderCol && (
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span>
+            {canReorder
+              ? "Seret ikon ⋮⋮ atau klik ▲▼ untuk mengatur urutan. Baris aktif paling atas menjadi default di Kasir."
+              : "Kosongkan pencarian dan reset urutan kolom untuk mengubah posisi metode bayar."}
+          </span>
+          {!canReorder && (
+            <Button type="button" size="xs" variant="outline" onClick={() => { setQ(""); setSort(null); }}>Reset Filter & Urutan</Button>
+          )}
+        </div>
+      )}
       <div className="rounded-lg border bg-card">
         <Table>
           <TableHeader>
             <TableRow>
+              {showOrderCol && <TableHead className="w-28">Urutan</TableHead>}
               {cols.map((x) => (
                 <TableHead key={x.key}>
                   <button type="button" onClick={() => toggleSort(x.key)} className="inline-flex items-center gap-1 font-medium hover:text-foreground">
@@ -210,17 +280,92 @@ export default function Master() {
             </TableRow>
           </TableHeader>
           <TableBody data-testid="master-table">
-            {rows.isError && <TableRow><TableCell colSpan={cols.length + 2} className="text-destructive">{errMsg(rows.error)}</TableCell></TableRow>}
+            {rows.isError && <TableRow><TableCell colSpan={colCount} className="text-destructive">{errMsg(rows.error)}</TableCell></TableRow>}
             {!rows.isLoading && !rows.isError && visibleRows.length === 0 && (
-              <TableRow><TableCell colSpan={cols.length + 2} className="py-6 text-center text-sm text-muted-foreground">Tidak ada data yang cocok.</TableCell></TableRow>
+              <TableRow><TableCell colSpan={colCount} className="py-6 text-center text-sm text-muted-foreground">Tidak ada data yang cocok.</TableCell></TableRow>
             )}
-            {visibleRows.map((r) => (
-              <TableRow key={r.id} className={r.aktif ? "" : "opacity-50"} data-testid={`master-row-${r.id}`}>
-                {cols.map((x) => <TableCell key={x.key} className={x.key.startsWith("kode") ? "font-mono text-xs" : "text-sm"}>{cell(x, r, refs)}</TableCell>)}
-                <TableCell><div className="flex gap-1"><Pill tone={r.aktif ? "Ready" : "Dibatalkan"}>{r.aktif ? "Aktif" : "Nonaktif"}</Pill>{entity === "tipe" && <Pill>{String(r.mode_pelacakan)}</Pill>}</div></TableCell>
-                <TableCell className="text-right">{writable && <Button size="icon-sm" variant="ghost" onClick={() => setEdit(r)} aria-label="Ubah" data-testid={`master-edit-${r.id}`}><Pencil className="size-3.5" /></Button>}</TableCell>
-              </TableRow>
-            ))}
+            {visibleRows.map((r, idx) => {
+              const isDragging = dragId === r.id;
+              const isDragOver = canReorder && dragOverId === r.id && dragId !== r.id && dragFromIdx !== -1;
+              const rowCls = [
+                r.aktif ? "" : "opacity-50",
+                isDragging ? "opacity-40" : "",
+                isDragOver ? "bg-primary/10 ring-1 ring-inset ring-primary/50" : "",
+              ].filter(Boolean).join(" ");
+              return (
+                <TableRow
+                  key={r.id}
+                  className={rowCls}
+                  draggable={canReorder && !reorderM.isPending}
+                  onDragStart={(e) => {
+                    if (!canReorder || reorderM.isPending) { e.preventDefault(); return; }
+                    setDragId(r.id);
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", r.id);
+                  }}
+                  onDragOver={(e) => {
+                    if (!canReorder || !dragId || dragId === r.id) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dragOverId !== r.id) setDragOverId(r.id);
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null) && dragOverId === r.id) setDragOverId(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const fromId = dragId || e.dataTransfer.getData("text/plain");
+                    setDragId(null);
+                    setDragOverId(null);
+                    if (!canReorder || !fromId || fromId === r.id) return;
+                    moveById(fromId, r.id);
+                  }}
+                  onDragEnd={() => { setDragId(null); setDragOverId(null); }}
+                  data-testid={`master-row-${r.id}`}
+                >
+                  {showOrderCol && (
+                    <TableCell className="whitespace-nowrap">
+                      <div className="flex items-center gap-0.5">
+                        <span
+                          title={canReorder ? "Seret untuk pindah urutan" : "Reset pencarian/urutan untuk memindah"}
+                          className={canReorder && !reorderM.isPending ? "cursor-grab rounded p-0.5 text-muted-foreground hover:bg-muted active:cursor-grabbing" : "p-0.5 text-muted-foreground/40"}
+                        >
+                          <GripVertical className="size-3.5" />
+                        </span>
+                        <span className="tnum w-4 text-center text-xs text-muted-foreground">{idx + 1}</span>
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="ghost"
+                          className="size-6"
+                          disabled={!canReorder || reorderM.isPending || idx === 0}
+                          onClick={() => moveStep(idx, -1)}
+                          aria-label="Naikkan"
+                          data-testid={`master-up-${r.id}`}
+                        >
+                          <ArrowUp className="size-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="ghost"
+                          className="size-6"
+                          disabled={!canReorder || reorderM.isPending || idx === visibleRows.length - 1}
+                          onClick={() => moveStep(idx, 1)}
+                          aria-label="Turunkan"
+                          data-testid={`master-down-${r.id}`}
+                        >
+                          <ArrowDown className="size-3.5" />
+                        </Button>
+                      </div>
+                    </TableCell>
+                  )}
+                  {cols.map((x) => <TableCell key={x.key} className={x.key.startsWith("kode") ? "font-mono text-xs" : "text-sm"}>{cell(x, r, refs)}</TableCell>)}
+                  <TableCell><div className="flex gap-1"><Pill tone={r.aktif ? "Ready" : "Dibatalkan"}>{r.aktif ? "Aktif" : "Nonaktif"}</Pill>{isMetode && r.id === firstActiveId && <Pill tone="Dialokasikan">Default</Pill>}{entity === "tipe" && <Pill>{String(r.mode_pelacakan)}</Pill>}</div></TableCell>
+                  <TableCell className="text-right">{writable && <Button size="icon-sm" variant="ghost" onClick={() => setEdit(r)} aria-label="Ubah" data-testid={`master-edit-${r.id}`}><Pencil className="size-3.5" /></Button>}</TableCell>
+                </TableRow>
+              );
+            })}
           </TableBody>
         </Table>
       </div>
