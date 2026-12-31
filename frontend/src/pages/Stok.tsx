@@ -1,11 +1,11 @@
-﻿import { Fragment, useMemo, useState } from "react";
+﻿import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, History, PackagePlus, Printer, Scissors, Search, Shuffle, X } from "lucide-react";
 import { apiGet, apiPost, apiPut, errMsg, qs } from "@/lib/api";
 import { useCabang } from "@/lib/session";
-import { openPrint, useMaster } from "@/lib/hooks";
+import { openPrint, useMaster, useStokSync } from "@/lib/hooks";
 import { usePinRetry } from "@/components/PinDialog";
 import { PageHeader, Pill } from "@/components/common";
 import { angka, newUuid, parseAngka, rupiah, tglWIB } from "@/lib/format";
@@ -21,6 +21,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 
 const STATUS = ["aktif", "Ready", "Di Gudang / Belum Siap Jual", "Booked / DP", "Terjual", "Retur - Service"];
 const todayWIB = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" });
+const STICKY_BAR_CLS = "sticky top-14 z-[15] -mx-1 mb-3 flex flex-wrap items-center gap-2 bg-background/95 px-1 py-2 backdrop-blur";
+const STICKY_TABLE_CLS = "max-h-[calc(100vh-12.5rem)] min-h-[260px] overflow-y-auto";
+const STICKY_HEAD_CLS = "sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_0_var(--border)] [&_th]:bg-card";
 
 function SortHead({
   label,
@@ -502,7 +505,7 @@ function StokMenipisTab({ cabangId, canEdit }: { cabangId: string; canEdit: bool
         <span className="text-muted-foreground">Total cabang = Toko + semua Gudang (tanpa Booked/DP, Terjual, &amp; Retur).</span>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="sticky top-14 z-[15] -mx-1 flex flex-wrap items-center gap-2 bg-background/95 px-1 py-2 backdrop-blur">
         <div className="flex rounded-md border p-0.5">
           <Button type="button" size="xs" variant={filterMode === "alert" ? "default" : "ghost"} onClick={() => setFilterMode("alert")} data-testid="menipis-filter-alert">
             Perlu Kulakan ({summary.habis + summary.menipis})
@@ -517,9 +520,9 @@ function StokMenipisTab({ cabangId, canEdit }: { cabangId: string; canEdit: bool
         </div>
       </div>
 
-      <div className="rounded-lg border bg-card">
-        <Table>
-          <TableHeader>
+      <div className="overflow-hidden rounded-lg border bg-card">
+        <Table containerClassName={STICKY_TABLE_CLS}>
+          <TableHeader className={STICKY_HEAD_CLS}>
             <TableRow>
               <TableHead>Barang</TableHead>
               <TableHead className="text-right">Stok Cabang Ini</TableHead>
@@ -630,6 +633,14 @@ function StokMenipisTab({ cabangId, canEdit }: { cabangId: string; canEdit: bool
 export default function Stok() {
   const { cabangId, can, canHpp, isKasir } = useCabang();
   const qc = useQueryClient();
+  useStokSync((payload) => {
+    if (payload.type === "labels-printed" && payload.ids?.length) {
+      const printedSet = new Set(payload.ids);
+      qc.setQueriesData<StokUnit[]>({ queryKey: ["stok", "unit"] }, (old) =>
+        old ? old.map((u) => (printedSet.has(u.id) ? { ...u, status_cetak: "Sudah Dicetak" } : u)) : old,
+      );
+    }
+  });
   const [status, setStatus] = useState("aktif");
   const isTerjual = !isKasir && status === "Terjual";
   const [jenisLok, setJenisLok] = useState("");
@@ -643,6 +654,31 @@ export default function Stok() {
   const [sel, setSel] = useState<string[]>([]);
   const [masuk, setMasuk] = useState(false);
   const [pindah, setPindah] = useState("");
+  const groupAnchorRef = useRef<string | null>(null);
+  const groupShiftRef = useRef(false);
+  const flatAnchorRef = useRef<string | null>(null);
+  const flatShiftRef = useRef(false);
+  const subAnchorRef = useRef<{ groupKey: string; unitId: string } | null>(null);
+  const subShiftRef = useRef(false);
+
+  const resetAnchors = () => {
+    groupAnchorRef.current = null;
+    groupShiftRef.current = false;
+    flatAnchorRef.current = null;
+    flatShiftRef.current = false;
+    subAnchorRef.current = null;
+    subShiftRef.current = false;
+  };
+
+  const resetSel = () => {
+    setSel([]);
+    resetAnchors();
+  };
+
+  useEffect(() => {
+    setSel([]);
+    resetAnchors();
+  }, [cabangId]);
   const gudang = (useMaster<Lokasi>("lokasi").data ?? []).filter((l) => l.jenis === "Gudang");
   const kategori = useMaster<{ id: string; kode: string; nama: string }>("kategori").data ?? [];
 
@@ -754,7 +790,7 @@ export default function Stok() {
       { needAlasan: true },
     ),
     onSuccess: (r) => {
-      if (!r) return; toast.success(`${r.dipindah} unit dipindah`); setSel([]); setPindah(""); qc.invalidateQueries({ queryKey: ["stok"] }); },
+      if (!r) return; toast.success(`${r.dipindah} unit dipindah`); resetSel(); setPindah(""); qc.invalidateQueries({ queryKey: ["stok"] }); },
     onError: (e) => toast.error(errMsg(e)),
   });
 
@@ -887,12 +923,98 @@ export default function Stok() {
     return list;
   }, [rows, groupSort]);
 
-  const toggle = (id: string) => setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
-  const toggleGroupSelect = (items: StokUnit[]) => {
+  const toggleFlat = (id: string, useShift = false) => {
+    const shift = useShift || flatShiftRef.current;
+    flatShiftRef.current = false;
+    if (shift && flatAnchorRef.current) {
+      const startIdx = rows.findIndex((u) => u.id === flatAnchorRef.current);
+      const endIdx = rows.findIndex((u) => u.id === id);
+      if (startIdx >= 0 && endIdx >= 0) {
+        const lo = Math.min(startIdx, endIdx);
+        const hi = Math.max(startIdx, endIdx);
+        const rangeIds = rows.slice(lo, hi + 1).map((u) => u.id);
+        window.getSelection()?.removeAllRanges();
+        setSel((prev) => {
+          const shouldCheck = !prev.includes(id);
+          if (shouldCheck) {
+            const next = new Set(prev);
+            for (const rid of rangeIds) next.add(rid);
+            return Array.from(next);
+          }
+          const rm = new Set(rangeIds);
+          return prev.filter((x) => !rm.has(x));
+        });
+        flatAnchorRef.current = id;
+        return;
+      }
+    }
+    flatAnchorRef.current = id;
+    setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+  };
+
+  const toggleSubUnit = (groupKey: string, groupItems: StokUnit[], id: string, useShift = false) => {
+    const shift = useShift || subShiftRef.current;
+    subShiftRef.current = false;
+    if (shift && subAnchorRef.current && subAnchorRef.current.groupKey === groupKey) {
+      const startIdx = groupItems.findIndex((u) => u.id === subAnchorRef.current!.unitId);
+      const endIdx = groupItems.findIndex((u) => u.id === id);
+      if (startIdx >= 0 && endIdx >= 0) {
+        const lo = Math.min(startIdx, endIdx);
+        const hi = Math.max(startIdx, endIdx);
+        const rangeIds = groupItems.slice(lo, hi + 1).map((u) => u.id);
+        window.getSelection()?.removeAllRanges();
+        setSel((prev) => {
+          const shouldCheck = !prev.includes(id);
+          if (shouldCheck) {
+            const next = new Set(prev);
+            for (const rid of rangeIds) next.add(rid);
+            return Array.from(next);
+          }
+          const rm = new Set(rangeIds);
+          return prev.filter((x) => !rm.has(x));
+        });
+        subAnchorRef.current = { groupKey, unitId: id };
+        return;
+      }
+    }
+    subAnchorRef.current = { groupKey, unitId: id };
+    setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+  };
+
+  const toggleGroupSelect = (groupKey: string, items: StokUnit[], useShift = false) => {
+    const shift = useShift || groupShiftRef.current;
+    groupShiftRef.current = false;
+    if (shift && groupAnchorRef.current) {
+      const startIdx = groups.findIndex((g) => g.key === groupAnchorRef.current);
+      const endIdx = groups.findIndex((g) => g.key === groupKey);
+      if (startIdx >= 0 && endIdx >= 0) {
+        const lo = Math.min(startIdx, endIdx);
+        const hi = Math.max(startIdx, endIdx);
+        const rangeIds = groups.slice(lo, hi + 1).flatMap((g) => g.items.map((x) => x.id));
+        window.getSelection()?.removeAllRanges();
+        setSel((prev) => {
+          const targetIds = items.map((x) => x.id);
+          const targetAllSel = targetIds.length > 0 && targetIds.every((x) => prev.includes(x));
+          if (!targetAllSel) {
+            const next = new Set(prev);
+            for (const rid of rangeIds) next.add(rid);
+            return Array.from(next);
+          }
+          const rm = new Set(rangeIds);
+          return prev.filter((x) => !rm.has(x));
+        });
+        groupAnchorRef.current = groupKey;
+        return;
+      }
+    }
+    groupAnchorRef.current = groupKey;
     const ids = items.map((x) => x.id);
-    const allSelected = ids.every((id) => sel.includes(id));
+    const allSelected = ids.length > 0 && ids.every((id) => sel.includes(id));
     setSel((s) => (allSelected ? s.filter((id) => !ids.includes(id)) : Array.from(new Set([...s, ...ids]))));
   };
+
+  const visibleIds = useMemo(() => new Set(rows.map((u) => u.id)), [rows]);
+  const hiddenSelCount = useMemo(() => sel.filter((id) => !visibleIds.has(id)).length, [sel, visibleIds]);
   const toggleExpand = (key: string) => setExpanded((e) => ({ ...e, [key]: !e[key] }));
   const canRiwayat = !isKasir && (can("stok_masuk") || can("ambil_barang"));
   const canAturMin = !isKasir && (can("stok_masuk") || can("master_data"));
@@ -965,13 +1087,13 @@ export default function Stok() {
           {can("stok_masuk") && <TabsTrigger value="ledger" data-testid="tab-stok-ledger">Buku Mutasi</TabsTrigger>}
         </TabsList>
 
-        <TabsContent value="unit">
-          <div className="mb-3 flex flex-wrap items-center gap-2">
-            <form className="relative" onSubmit={(e) => { e.preventDefault(); setTerm(q); }}>
+        <TabsContent value="unit" className={sel.length > 0 && can("cetak_label") ? "pb-16" : undefined}>
+          <div className={STICKY_BAR_CLS}>
+            <form className="relative" onSubmit={(e) => { e.preventDefault(); setTerm(q); resetAnchors(); }}>
               <Search className="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="No. stok / seri / merk / NS" className="w-56 pl-8" data-testid="stok-search" />
             </form>
-            <Select value={katFilter || "__all__"} onValueChange={(v: string) => setKatFilter(v === "__all__" ? "" : v)}>
+            <Select value={katFilter || "__all__"} onValueChange={(v: string) => { setKatFilter(v === "__all__" ? "" : v); resetAnchors(); }}>
               <SelectTrigger className="w-44"><SelectValue>{(v) => (v === "__all__" ? "Semua kategori" : `${v} · ${kategori.find((k) => k.kode === v)?.nama ?? ""}`)}</SelectValue></SelectTrigger>
               <SelectContent>
                 <SelectItem value="__all__">Semua kategori</SelectItem>
@@ -979,37 +1101,30 @@ export default function Stok() {
               </SelectContent>
             </Select>
             {!isKasir && <>
-              <Select value={status} onValueChange={(v: string) => { setStatus(v); setSel([]); setPindah(""); }}>
+              <Select value={status} onValueChange={(v: string) => { setStatus(v); resetSel(); setPindah(""); }}>
                 <SelectTrigger className="w-52" data-testid="stok-filter-status"><SelectValue>{(v) => (v === "aktif" ? "Semua (belum terjual)" : (v as string))}</SelectValue></SelectTrigger>
                 <SelectContent>{STATUS.map((s) => <SelectItem key={s} value={s}>{s === "aktif" ? "Semua (belum terjual)" : s}</SelectItem>)}</SelectContent>
               </Select>
               <div className="flex gap-1">
-                {["", "Toko", "Gudang"].map((j) => <Button key={j} size="sm" variant={jenisLok === j ? "default" : "outline"} onClick={() => setJenisLok(j)} data-testid={`stok-filter-lokasi-${j || "semua"}`}>{j || "Semua lokasi"}</Button>)}
+                {["", "Toko", "Gudang"].map((j) => <Button key={j} size="sm" variant={jenisLok === j ? "default" : "outline"} onClick={() => { setJenisLok(j); resetAnchors(); }} data-testid={`stok-filter-lokasi-${j || "semua"}`}>{j || "Semua lokasi"}</Button>)}
               </div>
             </>}
             <div className="flex rounded-md border p-0.5">
-              <Button type="button" size="xs" variant={viewMode === "grouped" ? "default" : "ghost"} onClick={() => setViewMode("grouped")}>Per Tipe ({groups.length})</Button>
-              <Button type="button" size="xs" variant={viewMode === "flat" ? "default" : "ghost"} onClick={() => setViewMode("flat")}>Semua Unit ({rows.length})</Button>
+              <Button type="button" size="xs" variant={viewMode === "grouped" ? "default" : "ghost"} onClick={() => { setViewMode("grouped"); resetAnchors(); }}>Per Tipe ({groups.length})</Button>
+              <Button type="button" size="xs" variant={viewMode === "flat" ? "default" : "ghost"} onClick={() => { setViewMode("flat"); resetAnchors(); }}>Semua Unit ({rows.length})</Button>
             </div>
-            {sel.length > 0 && can("cetak_label") && (
-              <div className="ml-auto flex flex-wrap items-center gap-2">
-                <span className="text-sm text-muted-foreground">{sel.length} dipilih</span>
-                <Button size="sm" onClick={() => { openPrint(`/cetak/label?ids=${sel.join(",")}`); setSel([]); }} data-testid="stok-print-labels"><Printer className="size-4" /> Cetak Label</Button>
-                {!isTerjual && <>
-                  <Select value={pindah} onValueChange={(v: string) => setPindah(v)}>
-                    <SelectTrigger size="sm" className="w-44" data-testid="stok-move-target"><SelectValue>{(v) => gudang.find((g) => g.id === v)?.nama_lokasi ?? "Pindah ke gudang…"}</SelectValue></SelectTrigger>
-                    <SelectContent>{gudang.map((g) => <SelectItem key={g.id} value={g.id}>{g.nama_lokasi}</SelectItem>)}</SelectContent>
-                  </Select>
-                  <Button size="sm" variant="outline" disabled={!pindah || pindahM.isPending} onClick={() => pindahM.mutate()} data-testid="stok-move-submit"><Shuffle className="size-4" /> Pindah</Button>
-                </>}
-              </div>
-            )}
           </div>
 
+          {can("cetak_label") && (
+            <div className="mb-2 text-[11px] text-muted-foreground">
+              Tip: Klik 1 checkbox, lalu tahan <kbd className="rounded border bg-muted px-1 py-0.5 font-mono text-[10px] font-semibold text-foreground">Shift</kbd> + Klik baris / checkbox lain untuk pilih atau batal pilih berurutan.
+            </div>
+          )}
+
           {viewMode === "grouped" ? (
-            <div className="rounded-lg border bg-card">
-              <Table>
-                <TableHeader><TableRow>
+            <div className="overflow-hidden rounded-lg border bg-card">
+              <Table containerClassName={STICKY_TABLE_CLS}>
+                <TableHeader className={STICKY_HEAD_CLS}><TableRow>
                   <TableHead className="w-8" />
                   {can("cetak_label") && <TableHead className="w-8" />}
                   <SortHead label="Kategori" active={groupSort?.key === "kat"} dir={groupSort?.dir} onClick={() => toggleGroupSort("kat")} />
@@ -1026,15 +1141,39 @@ export default function Stok() {
                   {!units.isLoading && !groups.length && <TableRow><TableCell colSpan={groupColSpan} className="text-muted-foreground">Belum ada stok unit.</TableCell></TableRow>}
                   {groups.map((g) => {
                     const isOpen = !!expanded[g.key];
-                    const allSel = g.items.length > 0 && g.items.every((it) => sel.includes(it.id));
+                    const selectedInGroup = g.items.filter((it) => sel.includes(it.id)).length;
+                    const allSel = g.items.length > 0 && selectedInGroup === g.items.length;
+                    const someSel = selectedInGroup > 0 && !allSel;
+                    const rowTone = allSel ? "bg-primary/5 hover:bg-primary/10" : someSel ? "bg-amber-50/50 hover:bg-amber-50/80" : "hover:bg-muted/40";
                     return (
                       <Fragment key={g.key}>
-                        <TableRow className="cursor-pointer hover:bg-muted/40" onClick={() => toggleExpand(g.key)}>
+                        <TableRow
+                          className={`cursor-pointer transition-colors ${rowTone}`}
+                          onMouseDown={(e) => {
+                            if (!can("cetak_label")) return;
+                            groupShiftRef.current = e.shiftKey;
+                            if (e.shiftKey) e.preventDefault();
+                          }}
+                          onClick={(e) => {
+                            if (can("cetak_label") && e.shiftKey) {
+                              toggleGroupSelect(g.key, g.items, true);
+                            } else {
+                              toggleExpand(g.key);
+                            }
+                          }}
+                        >
                           <TableCell className="pr-0">{isOpen ? <ChevronDown className="size-4 text-muted-foreground" /> : <ChevronRight className="size-4 text-muted-foreground" />}</TableCell>
-                          {can("cetak_label") && <TableCell onClick={(e) => e.stopPropagation()}><Checkbox checked={allSel} onCheckedChange={() => toggleGroupSelect(g.items)} /></TableCell>}
+                          {can("cetak_label") && <TableCell onClick={(e) => e.stopPropagation()}><Checkbox checked={allSel} onCheckedChange={() => toggleGroupSelect(g.key, g.items, groupShiftRef.current)} /></TableCell>}
                           <TableCell className="font-mono text-xs">{g.katKode}</TableCell>
                           <TableCell>
-                            <div className="text-sm font-medium">{g.namaBarang}</div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
+                              <span>{g.namaBarang}</span>
+                              {someSel && (
+                                <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-800">
+                                  {selectedInGroup}/{g.items.length} dipilih
+                                </span>
+                              )}
+                            </div>
                             {g.spek && <div className="text-xs text-muted-foreground">{g.spek}</div>}
                           </TableCell>
                           <TableCell className="tnum text-right font-medium">{g.tokoCount}</TableCell>
@@ -1053,9 +1192,9 @@ export default function Stok() {
                         {isOpen && (
                           <TableRow className="bg-muted/20 hover:bg-muted/20">
                             <TableCell colSpan={groupColSpan} className="p-2 pl-8">
-                              <div className="rounded-md border bg-background">
-                                <Table>
-                                  <TableHeader><TableRow>
+                              <div className="overflow-hidden rounded-md border bg-background">
+                                <Table containerClassName="max-h-[55vh] overflow-y-auto">
+                                  <TableHeader className="sticky top-0 z-10 bg-background shadow-[inset_0_-1px_0_0_var(--border)] [&_th]:h-8 [&_th]:bg-background [&_th]:text-xs"><TableRow>
                                     {can("cetak_label") && <TableHead className="w-8" />}
                                     <SortHead label="No. Stok" active={unitSort?.key === "no_stok"} dir={unitSort?.dir} onClick={() => toggleUnitSort("no_stok")} />
                                     <SortHead label="Warna" active={unitSort?.key === "warna"} dir={unitSort?.dir} onClick={() => toggleUnitSort("warna")} />
@@ -1072,8 +1211,22 @@ export default function Stok() {
                                   </TableRow></TableHeader>
                                   <TableBody>
                                     {g.items.map((u) => (
-                                      <TableRow key={u.id} data-testid={`stok-row-${u.no_stok}`}>
-                                        {can("cetak_label") && <TableCell><Checkbox checked={sel.includes(u.id)} onCheckedChange={() => toggle(u.id)} data-testid={`stok-select-${u.no_stok}`} /></TableCell>}
+                                      <TableRow
+                                        key={u.id}
+                                        className={sel.includes(u.id) ? "bg-primary/5 hover:bg-primary/10" : undefined}
+                                        onMouseDown={(e) => {
+                                          if (!can("cetak_label")) return;
+                                          subShiftRef.current = e.shiftKey;
+                                          if (e.shiftKey) e.preventDefault();
+                                        }}
+                                        onClick={(e) => {
+                                          if (!can("cetak_label") || !e.shiftKey) return;
+                                          if ((e.target as HTMLElement).closest("a,button")) return;
+                                          toggleSubUnit(g.key, g.items, u.id, true);
+                                        }}
+                                        data-testid={`stok-row-${u.no_stok}`}
+                                      >
+                                        {can("cetak_label") && <TableCell onClick={(e) => e.stopPropagation()}><Checkbox checked={sel.includes(u.id)} onCheckedChange={() => toggleSubUnit(g.key, g.items, u.id, subShiftRef.current)} data-testid={`stok-select-${u.no_stok}`} /></TableCell>}
                                         <TableCell><div className="flex items-center gap-1.5 whitespace-nowrap"><span className="font-mono text-xs">{u.no_stok}</span>{canRiwayat && (<button type="button" onClick={() => setRiwayatUnit({ id: u.id, no_stok: u.no_stok, nama: `${u.merk_nama ?? ""} ${u.seri_barang}`.trim(), lokasi: u.lokasi.nama_lokasi, status: u.status_stok })} title="Lihat riwayat pergerakan unit" className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground" data-testid={`stok-history-${u.no_stok}`}><History className="size-3.5" /></button>)}</div></TableCell>
                                         <TableCell className="text-xs">{u.warna || "-"}</TableCell>
                                         <TableCell className="text-xs">{u.lokasi.nama_lokasi}</TableCell>
@@ -1101,9 +1254,9 @@ export default function Stok() {
               </Table>
             </div>
           ) : (
-            <div className="rounded-lg border bg-card">
-              <Table>
-                <TableHeader><TableRow>
+            <div className="overflow-hidden rounded-lg border bg-card">
+              <Table containerClassName={STICKY_TABLE_CLS}>
+                <TableHeader className={STICKY_HEAD_CLS}><TableRow>
                   {can("cetak_label") && <TableHead className="w-8" />}
                   <SortHead label="No. Stok" active={unitSort?.key === "no_stok"} dir={unitSort?.dir} onClick={() => toggleUnitSort("no_stok")} />
                   <SortHead label="Barang" active={unitSort?.key === "barang"} dir={unitSort?.dir} onClick={() => toggleUnitSort("barang")} />
@@ -1123,8 +1276,22 @@ export default function Stok() {
                   {units.isError && <TableRow><TableCell colSpan={flatColSpan} className="text-destructive">{errMsg(units.error)}</TableCell></TableRow>}
                   {!units.isLoading && !rows.length && <TableRow><TableCell colSpan={flatColSpan} className="text-muted-foreground">Belum ada stok unit.</TableCell></TableRow>}
                   {rows.map((u) => (
-                    <TableRow key={u.id} data-testid={`stok-row-${u.no_stok}`}>
-                      {can("cetak_label") && <TableCell><Checkbox checked={sel.includes(u.id)} onCheckedChange={() => toggle(u.id)} data-testid={`stok-select-${u.no_stok}`} /></TableCell>}
+                    <TableRow
+                      key={u.id}
+                      className={sel.includes(u.id) ? "bg-primary/5 hover:bg-primary/10" : undefined}
+                      onMouseDown={(e) => {
+                        if (!can("cetak_label")) return;
+                        flatShiftRef.current = e.shiftKey;
+                        if (e.shiftKey) e.preventDefault();
+                      }}
+                      onClick={(e) => {
+                        if (!can("cetak_label") || !e.shiftKey) return;
+                        if ((e.target as HTMLElement).closest("a,button")) return;
+                        toggleFlat(u.id, true);
+                      }}
+                      data-testid={`stok-row-${u.no_stok}`}
+                    >
+                      {can("cetak_label") && <TableCell onClick={(e) => e.stopPropagation()}><Checkbox checked={sel.includes(u.id)} onCheckedChange={() => toggleFlat(u.id, flatShiftRef.current)} data-testid={`stok-select-${u.no_stok}`} /></TableCell>}
                       <TableCell><div className="flex items-center gap-1.5 whitespace-nowrap"><span className="font-mono text-xs">{u.no_stok}</span>{canRiwayat && (<button type="button" onClick={() => setRiwayatUnit({ id: u.id, no_stok: u.no_stok, nama: `${u.merk_nama ?? ""} ${u.seri_barang}`.trim(), lokasi: u.lokasi.nama_lokasi, status: u.status_stok })} title="Lihat riwayat pergerakan unit" className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground" data-testid={`stok-history-${u.no_stok}`}><History className="size-3.5" /></button>)}</div></TableCell>
                       <TableCell><div className="text-sm font-medium">{u.merk_nama} {u.seri_barang} {u.warna}</div><div className="text-xs text-muted-foreground">{u.keterangan_spek}</div></TableCell>
                       <TableCell className="text-sm">{u.lokasi.nama_lokasi}</TableCell>
@@ -1143,12 +1310,48 @@ export default function Stok() {
               </Table>
             </div>
           )}
+
+          {sel.length > 0 && can("cetak_label") && (
+            <div
+              className="fixed inset-x-0 bottom-14 z-20 border-t border-primary/25 bg-background shadow-[0_-4px_16px_-2px_rgba(0,0,0,0.08)] lg:bottom-0 lg:left-56"
+              data-testid="stok-bulk-bar"
+            >
+              <div className="mx-auto flex max-w-[1400px] flex-wrap items-center gap-2 px-4 py-2.5 md:px-6">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="font-semibold text-foreground">{sel.length} dipilih</span>
+                {hiddenSelCount > 0 && (
+                  <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">
+                    {hiddenSelCount} di luar filter
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={resetSel}
+                  className="inline-flex items-center gap-0.5 text-xs font-medium text-rose-700 hover:underline"
+                  data-testid="stok-clear-selection"
+                >
+                  <X className="size-3.5" /> Kosongkan
+                </button>
+              </div>
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                <Button size="sm" onClick={() => { openPrint(`/cetak/label?ids=${sel.join(",")}`); resetSel(); }} data-testid="stok-print-labels"><Printer className="size-4" /> Cetak Label</Button>
+                {!isTerjual && <>
+                  <Select value={pindah} onValueChange={(v: string) => setPindah(v)}>
+                    <SelectTrigger size="sm" className="w-44" data-testid="stok-move-target"><SelectValue>{(v) => gudang.find((g) => g.id === v)?.nama_lokasi ?? "Pindah ke gudang…"}</SelectValue></SelectTrigger>
+                    <SelectContent>{gudang.map((g) => <SelectItem key={g.id} value={g.id}>{g.nama_lokasi}</SelectItem>)}</SelectContent>
+                  </Select>
+                  <Button size="sm" variant="outline" disabled={!pindah || pindahM.isPending} onClick={() => pindahM.mutate()} data-testid="stok-move-submit"><Shuffle className="size-4" /> Pindah</Button>
+                </>}
+              </div>
+              </div>
+            </div>
+          )}
         </TabsContent>
 
         <TabsContent value="qty">
-          <div className="rounded-lg border bg-card">
-            <Table>
-              <TableHeader><TableRow><TableHead>Barang</TableHead><TableHead>Lokasi</TableHead><TableHead className="text-right">Tersedia</TableHead><TableHead className="text-right">Dialokasikan</TableHead><TableHead className="text-right">Bisa Digunakan</TableHead>{canHpp && <TableHead className="text-right">HPP PL</TableHead>}<TableHead /></TableRow></TableHeader>
+          <div className="overflow-hidden rounded-lg border bg-card">
+            <Table containerClassName={STICKY_TABLE_CLS}>
+              <TableHeader className={STICKY_HEAD_CLS}><TableRow><TableHead>Barang</TableHead><TableHead>Lokasi</TableHead><TableHead className="text-right">Tersedia</TableHead><TableHead className="text-right">Dialokasikan</TableHead><TableHead className="text-right">Bisa Digunakan</TableHead>{canHpp && <TableHead className="text-right">HPP PL</TableHead>}<TableHead /></TableRow></TableHeader>
               <TableBody data-testid="stok-qty-table">
                 {!qtys.data?.length && <TableRow><TableCell colSpan={7} className="text-muted-foreground">{qtys.isError ? errMsg(qtys.error) : "Belum ada stok Qty."}</TableCell></TableRow>}
                 {qtys.data?.map((r) => (
@@ -1168,13 +1371,13 @@ export default function Stok() {
         </TabsContent>
 
         <TabsContent value="lain">
-          <form className="mb-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); setLainQ((e.currentTarget.elements.namedItem("lq") as HTMLInputElement).value); }}>
+          <form className={STICKY_BAR_CLS} onSubmit={(e) => { e.preventDefault(); setLainQ((e.currentTarget.elements.namedItem("lq") as HTMLInputElement).value); }}>
             <Input name="lq" placeholder="Cari seri / merk" className="w-64" data-testid="stok-lain-search" /><Button type="submit" variant="outline">Cari</Button>
             <span className="self-center text-xs text-muted-foreground">Mode lihat saja · tanpa HPP</span>
           </form>
-          <div className="rounded-lg border bg-card">
-            <Table>
-              <TableHeader><TableRow><TableHead>Cabang</TableHead><TableHead>Barang</TableHead><TableHead className="text-right">Ready di Toko</TableHead><TableHead className="text-right">Di Gudang</TableHead></TableRow></TableHeader>
+          <div className="overflow-hidden rounded-lg border bg-card">
+            <Table containerClassName={STICKY_TABLE_CLS}>
+              <TableHeader className={STICKY_HEAD_CLS}><TableRow><TableHead>Cabang</TableHead><TableHead>Barang</TableHead><TableHead className="text-right">Ready di Toko</TableHead><TableHead className="text-right">Di Gudang</TableHead></TableRow></TableHeader>
               <TableBody data-testid="stok-lain-table">
                 {!lain.data?.length && <TableRow><TableCell colSpan={4} className="text-muted-foreground">Tidak ada data.</TableCell></TableRow>}
                 {lain.data?.map((r, i) => (
@@ -1186,7 +1389,7 @@ export default function Stok() {
         </TabsContent>
 
         <TabsContent value="ledger">
-          <div className="mb-3 flex flex-wrap items-center gap-2">
+          <div className={STICKY_BAR_CLS}>
             <form
               className="relative"
               onSubmit={(e) => {
@@ -1289,10 +1492,10 @@ export default function Stok() {
             </div>
           </div>
 
-          <div className="rounded-lg border bg-card">
+          <div className="overflow-hidden rounded-lg border bg-card">
             {ledgerMode === "ringkas" ? (
-              <Table>
-                <TableHeader>
+              <Table containerClassName={STICKY_TABLE_CLS}>
+                <TableHeader className={STICKY_HEAD_CLS}>
                   <TableRow>
                     <TableHead className="w-8" />
                     <TableHead>Waktu</TableHead>
@@ -1376,8 +1579,8 @@ export default function Stok() {
                 </TableBody>
               </Table>
             ) : (
-              <Table>
-                <TableHeader>
+              <Table containerClassName={STICKY_TABLE_CLS}>
+                <TableHeader className={STICKY_HEAD_CLS}>
                   <TableRow>
                     <TableHead>Waktu</TableHead>
                     <TableHead>Jenis</TableHead>

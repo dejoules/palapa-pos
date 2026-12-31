@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -13,10 +13,11 @@ import {
   Send,
   Trash2,
   Truck,
+  X,
   XCircle,
 } from "lucide-react";
 import { apiGet, apiPost, errMsg } from "@/lib/api";
-import { openPrint, useMaster } from "@/lib/hooks";
+import { openPrint, useMaster, useStokSync } from "@/lib/hooks";
 import { useCabang } from "@/lib/session";
 import { PageHeader, Pill } from "@/components/common";
 import { Button } from "@/components/ui/button";
@@ -303,12 +304,15 @@ function DetailDialog({
   onProsesRequest: (m: MutasiDetail) => void;
 }) {
   const qc = useQueryClient();
-  const { me, isOwner } = useCabang();
+  const { cabangId, me, isOwner } = useCabang();
   const [keputusan, setKeputusan] = useState<Record<string, { aksi: "terima" | "batal"; alasan: string }>>({});
   const [bulkAlasan, setBulkAlasan] = useState("");
   const [catatanTerima, setCatatanTerima] = useState("");
   const [actionMode, setActionMode] = useState<null | "tolak" | "batal">(null);
   const [alasanDoc, setAlasanDoc] = useState("");
+  const [viewMode, setViewMode] = useState<"lokasi" | "barang">("barang");
+  const [highlightTipeId, setHighlightTipeId] = useState<string | null>(null);
+  const modeInitForRef = useRef<string | null>(null);
 
   const q = useQuery({
     queryKey: ["mutasi", "detail", mutasiId],
@@ -323,6 +327,14 @@ function DetailDialog({
   const canTolak = !!m && m.status === "DIMINTA" && canAsal;
   const canBatalReq = !!m && m.status === "DIMINTA" && canTujuan;
   const canBatalSj = !!m && m.status === "DALAM PERJALANAN" && (canAsal || canTujuan);
+
+  useEffect(() => {
+    if (!m || modeInitForRef.current === m.id) return;
+    modeInitForRef.current = m.id;
+    const isSenderActive = m.status === "DALAM PERJALANAN" && m.cabang_asal_id === cabangId;
+    setViewMode(isSenderActive ? "lokasi" : "barang");
+    setHighlightTipeId(null);
+  }, [m, cabangId]);
 
   useEffect(() => {
     if (!m || m.status !== "DALAM PERJALANAN") return;
@@ -384,6 +396,10 @@ function DetailDialog({
   });
 
   const inTransitItems = m ? m.items.filter((i) => i.status_item === "Dalam Perjalanan") : [];
+  const isConfirming = !!m && m.status === "DALAM PERJALANAN" && canTujuan && inTransitItems.length > 0;
+  const hasNonTransitStatus = !!m && m.items.some((i) => i.status_item !== "Dalam Perjalanan");
+  const diterimaTotal = m ? m.items.filter((i) => i.status_item === "Diterima").length : 0;
+  const dibatalkanTotal = m ? m.items.filter((i) => i.status_item === "Dibatalkan").length : 0;
   const belumCetakIds = m
     ? m.items
         .filter((i) => i.status_item !== "Dibatalkan" && i.status_cetak_sekarang === "Belum Dicetak")
@@ -393,6 +409,93 @@ function DetailDialog({
   const missingAlasan = inTransitItems.some(
     (i) => (keputusan[i.id]?.aksi ?? "terima") === "batal" && !(keputusan[i.id]?.alasan ?? "").trim(),
   );
+
+  const barangGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        tipe_id: string;
+        nama: string;
+        items: MutasiDetailItem[];
+        suppliers: Map<string, number>;
+        belumCetakCount: number;
+        inTransitIds: string[];
+      }
+    >();
+    for (const it of m?.items ?? []) {
+      let g = map.get(it.tipe_id);
+      if (!g) {
+        g = {
+          tipe_id: it.tipe_id,
+          nama: `${it.merk_nama ?? ""} ${it.seri_barang}`.trim() || it.no_stok,
+          items: [],
+          suppliers: new Map(),
+          belumCetakCount: 0,
+          inTransitIds: [],
+        };
+        map.set(it.tipe_id, g);
+      }
+      g.items.push(it);
+      const sup = (it.supplier_kode || "-").trim();
+      g.suppliers.set(sup, (g.suppliers.get(sup) ?? 0) + 1);
+      if (it.status_item !== "Dibatalkan" && it.status_cetak_sekarang === "Belum Dicetak") g.belumCetakCount += 1;
+      if (it.status_item === "Dalam Perjalanan") g.inTransitIds.push(it.id);
+    }
+    return Array.from(map.values())
+      .map((g) => ({
+        tipe_id: g.tipe_id,
+        nama: g.nama,
+        items: [...g.items].sort((a, b) => {
+          const ds = (a.supplier_kode || "-").localeCompare(b.supplier_kode || "-");
+          return ds !== 0 ? ds : a.no_stok.localeCompare(b.no_stok);
+        }),
+        suppliers: Array.from(g.suppliers.entries()).sort((a, b) => a[0].localeCompare(b[0])),
+        belumCetakCount: g.belumCetakCount,
+        inTransitIds: g.inTransitIds,
+      }))
+      .sort((a, b) => a.nama.localeCompare(b.nama));
+  }, [m?.items]);
+
+  const lokasiGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        nama: string;
+        jenis: string;
+        items: MutasiDetailItem[];
+        belumCetakIds: string[];
+      }
+    >();
+    for (const it of m?.items ?? []) {
+      const nama = (it.lokasi_asal_nama || "-").trim();
+      const jenis = it.lokasi_asal_jenis || (nama.toLowerCase() === "toko" ? "Toko" : "Gudang");
+      const key = `${jenis}::${nama}`;
+      let g = map.get(key);
+      if (!g) {
+        g = { key, nama, jenis, items: [], belumCetakIds: [] };
+        map.set(key, g);
+      }
+      g.items.push(it);
+      if (it.status_item !== "Dibatalkan" && it.status_cetak_sekarang === "Belum Dicetak") {
+        g.belumCetakIds.push(it.stok_unit_id);
+      }
+    }
+    return Array.from(map.values())
+      .map((g) => ({
+        ...g,
+        items: [...g.items].sort((a, b) => {
+          const na = `${a.merk_nama ?? ""} ${a.seri_barang} ${a.warna ?? ""}`.trim();
+          const nb = `${b.merk_nama ?? ""} ${b.seri_barang} ${b.warna ?? ""}`.trim();
+          const dn = na.localeCompare(nb);
+          return dn !== 0 ? dn : a.no_stok.localeCompare(b.no_stok);
+        }),
+      }))
+      .sort((a, b) => {
+        const dj = (a.jenis === "Toko" ? 0 : 1) - (b.jenis === "Toko" ? 0 : 1);
+        return dj !== 0 ? dj : a.nama.localeCompare(b.nama);
+      });
+  }, [m?.items]);
 
   const applyBulkAlasan = () => {
     const val = bulkAlasan.trim();
@@ -408,73 +511,167 @@ function DetailDialog({
     });
   };
 
+  const toggleGroupKeputusan = (ids: string[], aksi: "terima" | "batal") => {
+    setKeputusan((prev) => {
+      const next = { ...prev };
+      for (const id of ids) {
+        next[id] =
+          aksi === "terima"
+            ? { aksi: "terima", alasan: "" }
+            : { aksi: "batal", alasan: prev[id]?.alasan ?? "" };
+      }
+      return next;
+    });
+  };
+
+  const onChipClick = (tipeId: string) => {
+    if (highlightTipeId === tipeId) {
+      setHighlightTipeId(null);
+      return;
+    }
+    setHighlightTipeId(tipeId);
+    setTimeout(() => {
+      const nodes = document.querySelectorAll<HTMLElement>("[data-sj-tipe-id]");
+      for (const el of nodes) {
+        if (el.dataset.sjTipeId === tipeId) {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          break;
+        }
+      }
+    }, 0);
+  };
+
   const hasReqOutcome = !!m && m.request_items.some((r) => !!r.status_req);
   const hasAnyRef = !!m && m.request_items.some((r) => !!r.no_stok_ref);
+  const showLokasiCol = viewMode === "barang";
+  const showStatusCol = isConfirming || hasNonTransitStatus;
+  const unitColSpan = 4 + (showLokasiCol ? 1 : 0) + (showStatusCol ? 1 : 0);
+
+  const renderUnitRow = (it: MutasiDetailItem) => {
+    const dec = keputusan[it.id] ?? { aksi: "terima", alasan: "" };
+    const showConfirm = isConfirming && it.status_item === "Dalam Perjalanan";
+    const isBatalMark = showConfirm && dec.aksi === "batal";
+    const isHighlighted = highlightTipeId === it.tipe_id;
+    const rowCls = isHighlighted
+      ? "bg-sky-50/90 hover:bg-sky-100/70"
+      : it.status_item === "Dibatalkan"
+        ? "opacity-60"
+        : isBatalMark
+          ? "bg-rose-50/50 hover:bg-rose-50/80"
+          : "";
+
+    return (
+      <TableRow key={it.id} data-sj-tipe-id={it.tipe_id} className={rowCls}>
+        <TableCell className="whitespace-nowrap">
+          <div className="font-mono text-xs">{it.no_stok}</div>
+          {it.diganti_dari_no_stok && (
+            <div className="mt-0.5 space-y-0.5">
+              <span className="inline-flex rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-amber-900">
+                Ganti dr {it.diganti_dari_no_stok}
+              </span>
+              {it.alasan_ganti && (
+                <div className="max-w-[180px] whitespace-normal text-[10px] italic text-amber-800">{it.alasan_ganti}</div>
+              )}
+            </div>
+          )}
+        </TableCell>
+        <TableCell>
+          <div className="text-[13px] font-medium leading-snug">
+            {it.merk_nama} {it.seri_barang}
+            {it.warna && <span className="ml-1 font-normal text-muted-foreground">{it.warna}</span>}
+          </div>
+          {it.keterangan_spek && <div className="text-[11px] leading-tight text-muted-foreground">{it.keterangan_spek}</div>}
+        </TableCell>
+        <TableCell className="whitespace-nowrap text-xs">
+          <span
+            className="inline-flex cursor-help rounded border border-border/80 bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] font-semibold"
+            title={it.supplier_nama || undefined}
+          >
+            {it.supplier_kode || "-"}
+          </span>
+        </TableCell>
+        {showLokasiCol && (
+          <TableCell className={`whitespace-nowrap text-xs ${isConfirming ? "text-muted-foreground" : ""}`}>
+            {it.lokasi_asal_nama || "-"}
+          </TableCell>
+        )}
+        <TableCell className="whitespace-nowrap">{labelCetakBadge(it.status_cetak_sekarang)}</TableCell>
+        {showStatusCol && (
+          <TableCell className="min-w-[185px]">
+            {showConfirm ? (
+              <div className="space-y-1">
+                <div className="flex gap-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={dec.aksi === "terima" ? "default" : "outline"}
+                    onClick={() => setKeputusan((p) => ({ ...p, [it.id]: { aksi: "terima", alasan: "" } }))}
+                    data-testid={`terima-ok-${it.no_stok}`}
+                  >
+                    Terima
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={dec.aksi === "batal" ? "destructive" : "outline"}
+                    onClick={() => setKeputusan((p) => ({ ...p, [it.id]: { aksi: "batal", alasan: p[it.id]?.alasan ?? "" } }))}
+                    data-testid={`terima-batal-${it.no_stok}`}
+                  >
+                    Batal
+                  </Button>
+                </div>
+                {dec.aksi === "batal" && (
+                  <Input
+                    value={dec.alasan}
+                    onChange={(e) => setKeputusan((p) => ({ ...p, [it.id]: { aksi: "batal", alasan: e.target.value } }))}
+                    placeholder="Wajib isi alasan batal..."
+                    className="h-7 bg-white text-xs"
+                    data-testid={`terima-alasan-${it.no_stok}`}
+                  />
+                )}
+              </div>
+            ) : (
+              <div>
+                <Pill tone={it.status_item === "Diterima" ? "Ready" : it.status_item === "Dibatalkan" ? "Dibatalkan" : "Dialokasikan"}>
+                  {it.status_item}
+                </Pill>
+                {it.alasan_batal && <div className="mt-0.5 text-[11px] text-rose-700">{it.alasan_batal}</div>}
+              </div>
+            )}
+          </TableCell>
+        )}
+      </TableRow>
+    );
+  };
 
   return (
     <Dialog open={!!mutasiId} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-5xl" data-testid="mutasi-detail-dialog">
-        <DialogHeader>
+      <DialogContent
+        className="flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl"
+        data-testid="mutasi-detail-dialog"
+      >
+        <DialogHeader className="shrink-0 space-y-2 border-b bg-background px-5 pb-3 pt-4 pr-12">
           <DialogTitle className="flex flex-wrap items-center gap-2">
             <span className="font-mono">{m?.no_dokumen ?? "Memuat..."}</span>
-            {m && <span className={`inline-flex rounded border px-2 py-0.5 text-xs font-semibold ${statusBadgeCls(m.status)}`}>{m.status}</span>}
+            {m && (
+              <span className={`inline-flex rounded border px-2 py-0.5 text-xs font-semibold ${statusBadgeCls(m.status)}`}>
+                {m.status}
+              </span>
+            )}
             {m?.no_request && <span className="text-xs font-normal text-muted-foreground">(dari {m.no_request})</span>}
           </DialogTitle>
-        </DialogHeader>
 
-        {q.isLoading && <div className="py-6 text-sm text-muted-foreground">Memuat detail...</div>}
-        {q.isError && <div className="py-4 text-sm text-destructive">{errMsg(q.error)}</div>}
-
-        {m && (
-          <div className="space-y-4">
-            <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-              <div>
-                <div className="text-muted-foreground">Asal &rarr; Tujuan</div>
-                <div className="font-semibold">
-                  {m.cabang_asal?.kode_cabang} ({m.cabang_asal?.nama_cabang}) &rarr; {m.cabang_tujuan?.kode_cabang} ({m.cabang_tujuan?.nama_cabang})
-                </div>
-              </div>
-              <div>
-                <div className="text-muted-foreground">Supir / Kurir</div>
-                <div className="font-medium">{m.nama_supir || "-"}</div>
-              </div>
-              <div>
-                <div className="text-muted-foreground">Diminta / Dikirim</div>
-                <div>{m.diminta_at ? `Req: ${m.diminta_by_nama || "-"} (${fmtWaktu(m.diminta_at)})` : "Langsung kirim"}</div>
-                {m.dikirim_at && <div>Kirim: {m.dikirim_by_nama || "-"} ({fmtWaktu(m.dikirim_at)})</div>}
-              </div>
-              <div>
-                <div className="text-muted-foreground">Diterima / {m.status === "DITOLAK" ? "Ditolak" : "Dibatalkan"}</div>
-                {m.diterima_at && <div>Terima: {m.diterima_by_nama || "-"} ({fmtWaktu(m.diterima_at)})</div>}
-                {m.dibatalkan_at && (
-                  <div>{m.status === "DITOLAK" ? "Tolak" : "Batal"}: {m.dibatalkan_by_nama || "-"} ({fmtWaktu(m.dibatalkan_at)})</div>
-                )}
-                {!m.diterima_at && !m.dibatalkan_at && <div>-</div>}
-              </div>
-              {m.catatan && (
-                <div className="sm:col-span-2 lg:col-span-4">
-                  <span className="text-muted-foreground">Catatan: </span>
-                  <span>{m.catatan}</span>
-                </div>
-              )}
-              {m.alasan_batal && (
-                <div className={`rounded border px-2 py-1 sm:col-span-2 lg:col-span-4 ${m.status === "DITOLAK" ? "border-rose-200 bg-rose-50 text-rose-800" : "border-zinc-300 bg-zinc-100 text-zinc-800"}`}>
-                  <span className="font-semibold">{m.status === "DITOLAK" ? "Alasan Penolakan: " : "Alasan Batal: "}</span>
-                  {m.alasan_batal}
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-wrap gap-2">
+          {m && (
+            <div className="flex flex-wrap gap-1.5">
               {m.no_dokumen.startsWith("SJ-") && (
-                <Button type="button" size="sm" variant="outline" onClick={() => openPrint(`/cetak/surat-jalan/${m.id}`)} data-testid="mutasi-print-sj">
+                <Button type="button" size="xs" variant="outline" onClick={() => openPrint(`/cetak/surat-jalan/${m.id}`)} data-testid="mutasi-print-sj">
                   <FileText className="size-3.5" /> Cetak Surat Jalan
                 </Button>
               )}
               {belumCetakIds.length > 0 && (
                 <Button
                   type="button"
-                  size="sm"
+                  size="xs"
                   variant="outline"
                   onClick={() => openPrint(`/cetak/label?ids=${encodeURIComponent(belumCetakIds.join(","))}`)}
                   data-testid="mutasi-print-label"
@@ -483,253 +680,399 @@ function DetailDialog({
                 </Button>
               )}
               {m.status === "DIMINTA" && canAsal && (
-                <Button type="button" size="sm" onClick={() => { onProsesRequest(m); onClose(); }} data-testid="mutasi-proses-req">
+                <Button type="button" size="xs" onClick={() => { onProsesRequest(m); onClose(); }} data-testid="mutasi-proses-req">
                   <Truck className="size-3.5" /> Proses &rarr; Buat Surat Jalan
                 </Button>
               )}
               {canTolak && actionMode !== "tolak" && (
-                <Button type="button" size="sm" variant="outline" className="border-rose-300 text-rose-700 hover:bg-rose-50" onClick={() => { setActionMode("tolak"); setAlasanDoc(""); }} data-testid="mutasi-tolak-open">
+                <Button type="button" size="xs" variant="outline" className="border-rose-300 text-rose-700 hover:bg-rose-50" onClick={() => { setActionMode("tolak"); setAlasanDoc(""); }} data-testid="mutasi-tolak-open">
                   <XCircle className="size-3.5" /> Tolak Request
                 </Button>
               )}
               {(canBatalReq || canBatalSj) && actionMode !== "batal" && (
-                <Button type="button" size="sm" variant="outline" className="text-muted-foreground" onClick={() => { setActionMode("batal"); setAlasanDoc(""); }} data-testid="mutasi-batal-open">
+                <Button type="button" size="xs" variant="outline" className="text-muted-foreground" onClick={() => { setActionMode("batal"); setAlasanDoc(""); }} data-testid="mutasi-batal-open">
                   <XCircle className="size-3.5" /> {m.status === "DIMINTA" ? "Batalkan Request" : "Batalkan Surat Jalan"}
                 </Button>
               )}
             </div>
+          )}
+        </DialogHeader>
 
-            {actionMode && (
-              <div className="space-y-2 rounded-lg border border-rose-200 bg-rose-50 p-3">
-                <Label className="text-xs text-rose-900">
-                  {actionMode === "tolak"
-                    ? "Alasan penolakan request (wajib diisi) - status menjadi DITOLAK."
-                    : `Alasan pembatalan penuh (wajib diisi)${m.status === "DALAM PERJALANAN" ? " - semua kunci unit akan dilepas kembali ke asal." : " - status menjadi BATAL."}`}
-                </Label>
-                {actionMode === "tolak" && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {QUICK_TOLAK_REASONS.map((rs) => (
-                      <Button key={rs} type="button" size="xs" variant={alasanDoc === rs ? "default" : "outline"} className="bg-white text-[11px]" onClick={() => setAlasanDoc(rs)}>
-                        {rs}
-                      </Button>
-                    ))}
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-3">
+          {q.isLoading && <div className="py-6 text-sm text-muted-foreground">Memuat detail...</div>}
+          {q.isError && <div className="py-4 text-sm text-destructive">{errMsg(q.error)}</div>}
+
+          {m && (
+            <>
+              <div className="grid gap-2.5 rounded-lg border bg-muted/20 px-3 py-2.5 text-xs sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <div className="text-muted-foreground">Asal &rarr; Tujuan</div>
+                  <div className="font-semibold">
+                    {m.cabang_asal?.kode_cabang} ({m.cabang_asal?.nama_cabang}) &rarr; {m.cabang_tujuan?.kode_cabang} ({m.cabang_tujuan?.nama_cabang})
+                  </div>
+                </div>
+                <div>
+                  <div className="text-muted-foreground">Supir / Kurir</div>
+                  <div className="font-medium">{m.nama_supir || "-"}</div>
+                </div>
+                <div>
+                  <div className="text-muted-foreground">Diminta / Dikirim</div>
+                  <div>{m.diminta_at ? `Req: ${m.diminta_by_nama || "-"} (${fmtWaktu(m.diminta_at)})` : "Langsung kirim"}</div>
+                  {m.dikirim_at && <div>Kirim: {m.dikirim_by_nama || "-"} ({fmtWaktu(m.dikirim_at)})</div>}
+                </div>
+                <div>
+                  <div className="text-muted-foreground">Diterima / {m.status === "DITOLAK" ? "Ditolak" : "Dibatalkan"}</div>
+                  {m.diterima_at && <div>Terima: {m.diterima_by_nama || "-"} ({fmtWaktu(m.diterima_at)})</div>}
+                  {m.dibatalkan_at && (
+                    <div>{m.status === "DITOLAK" ? "Tolak" : "Batal"}: {m.dibatalkan_by_nama || "-"} ({fmtWaktu(m.dibatalkan_at)})</div>
+                  )}
+                  {!m.diterima_at && !m.dibatalkan_at && <div>-</div>}
+                </div>
+                {m.catatan && (
+                  <div className="sm:col-span-2 lg:col-span-4">
+                    <span className="text-muted-foreground">Catatan: </span>
+                    <span>{m.catatan}</span>
                   </div>
                 )}
-                <Input
-                  value={alasanDoc}
-                  onChange={(e) => setAlasanDoc(e.target.value)}
-                  placeholder={actionMode === "tolak" ? "Contoh: stok fisik kosong / sudah laku di TL..." : "Contoh: tidak jadi minta / batal kirim..."}
-                  className="bg-white"
-                  data-testid="mutasi-alasan-doc"
-                />
-                <div className="flex gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="destructive"
-                    disabled={!alasanDoc.trim() || tolakMut.isPending || batalMut.isPending}
-                    onClick={() => (actionMode === "tolak" ? tolakMut.mutate() : batalMut.mutate())}
-                    data-testid="mutasi-alasan-confirm"
-                  >
-                    {actionMode === "tolak" ? "Konfirmasi Tolak Request" : "Konfirmasi Batal"}
-                  </Button>
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setActionMode(null)}>Tutup</Button>
-                </div>
-              </div>
-            )}
-
-            {m.request_items.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-xs font-semibold text-muted-foreground">Daftar Barang Diminta ({m.request_items.length} baris)</div>
-                <div className="rounded-lg border">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Barang</TableHead>
-                        <TableHead className="w-24 text-right">{hasReqOutcome ? "Kirim / Minta" : "Qty"}</TableHead>
-                        {hasAnyRef && <TableHead>Ref No. Stok</TableHead>}
-                        <TableHead>{hasReqOutcome ? "Hasil / Alasan" : "Catatan"}</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {m.request_items.map((r, i) => (
-                        <TableRow key={`${r.tipe_id}-${i}`}>
-                          <TableCell>
-                            <div className="text-sm font-medium">{r.merk_nama} {r.seri_barang}</div>
-                            {r.keterangan_spek && <div className="text-xs text-muted-foreground">{r.keterangan_spek}</div>}
-                          </TableCell>
-                          <TableCell className="tnum text-right text-sm font-semibold">
-                            {hasReqOutcome ? `${r.qty_dikirim ?? 0} / ${r.qty}` : r.qty}
-                          </TableCell>
-                          {hasAnyRef && <TableCell className="font-mono text-xs">{r.no_stok_ref || "-"}</TableCell>}
-                          <TableCell className="text-xs">
-                            {hasReqOutcome ? (
-                              <div className="space-y-1">
-                                <span className={`inline-flex rounded border px-1.5 py-0.5 text-[10px] font-semibold ${reqStatusCls(r.status_req)}`}>
-                                  {r.status_req || "-"}
-                                </span>
-                                {(r.diganti_ke ?? []).map((g, gi) => (
-                                  <div key={gi} className="text-[11px] text-amber-800">
-                                    Ganti ke <span className="font-mono font-semibold">{g.no_stok}</span> ({g.alasan})
-                                  </div>
-                                ))}
-                                {r.alasan_tolak && (
-                                  <div className="text-[11px] text-rose-700">
-                                    Tidak dikirim ({r.qty_ditolak ?? r.qty}): {r.alasan_tolak}
-                                  </div>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="text-muted-foreground">{r.catatan || "-"}</span>
-                            )}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              </div>
-            )}
-
-            {m.items.length > 0 && (
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs font-semibold text-muted-foreground">
-                    Daftar Unit Surat Jalan ({m.items.length} unit)
+                {m.alasan_batal && (
+                  <div className={`rounded border px-2 py-1 sm:col-span-2 lg:col-span-4 ${m.status === "DITOLAK" ? "border-rose-200 bg-rose-50 text-rose-800" : "border-zinc-300 bg-zinc-100 text-zinc-800"}`}>
+                    <span className="font-semibold">{m.status === "DITOLAK" ? "Alasan Penolakan: " : "Alasan Batal: "}</span>
+                    {m.alasan_batal}
                   </div>
-                  {m.status === "DALAM PERJALANAN" && canTujuan && (
-                    <div className="text-xs text-muted-foreground">
-                      Unit diterima otomatis masuk ke <b>Toko {m.cabang_tujuan?.kode_cabang} (Ready)</b>. Status cetak label tidak berubah.
+                )}
+              </div>
+
+              {actionMode && (
+                <div className="space-y-2 rounded-lg border border-rose-200 bg-rose-50 p-3">
+                  <Label className="text-xs text-rose-900">
+                    {actionMode === "tolak"
+                      ? "Alasan penolakan request (wajib diisi) - status menjadi DITOLAK."
+                      : `Alasan pembatalan penuh (wajib diisi)${m.status === "DALAM PERJALANAN" ? " - semua kunci unit akan dilepas kembali ke asal." : " - status menjadi BATAL."}`}
+                  </Label>
+                  {actionMode === "tolak" && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {QUICK_TOLAK_REASONS.map((rs) => (
+                        <Button key={rs} type="button" size="xs" variant={alasanDoc === rs ? "default" : "outline"} className="bg-white text-[11px]" onClick={() => setAlasanDoc(rs)}>
+                          {rs}
+                        </Button>
+                      ))}
                     </div>
                   )}
-                </div>
-
-                {m.status === "DALAM PERJALANAN" && canTujuan && batalCount > 0 && (
-                  <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs">
-                    <span className="font-medium text-amber-900">{batalCount} unit ditandai Batal - isi alasan untuk semua sekaligus:</span>
-                    <Input
-                      value={bulkAlasan}
-                      onChange={(e) => setBulkAlasan(e.target.value)}
-                      placeholder="Contoh: salah ambil supplier (Atlanta vs Candi)"
-                      className="h-7 max-w-xs bg-white text-xs"
-                    />
-                    <Button type="button" size="xs" variant="outline" onClick={applyBulkAlasan}>Terapkan ke Semua Batal</Button>
+                  <Input
+                    value={alasanDoc}
+                    onChange={(e) => setAlasanDoc(e.target.value)}
+                    placeholder={actionMode === "tolak" ? "Contoh: stok fisik kosong / sudah laku di TL..." : "Contoh: tidak jadi minta / batal kirim..."}
+                    className="bg-white"
+                    data-testid="mutasi-alasan-doc"
+                  />
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="destructive"
+                      disabled={!alasanDoc.trim() || tolakMut.isPending || batalMut.isPending}
+                      onClick={() => (actionMode === "tolak" ? tolakMut.mutate() : batalMut.mutate())}
+                      data-testid="mutasi-alasan-confirm"
+                    >
+                      {actionMode === "tolak" ? "Konfirmasi Tolak Request" : "Konfirmasi Batal"}
+                    </Button>
+                    <Button type="button" size="sm" variant="ghost" onClick={() => setActionMode(null)}>Tutup</Button>
                   </div>
-                )}
+                </div>
+              )}
 
-                <div className="rounded-lg border">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>No. Stok</TableHead>
-                        <TableHead>Barang</TableHead>
-                        <TableHead>Supplier</TableHead>
-                        <TableHead>Asal Lokasi</TableHead>
-                        <TableHead>Label</TableHead>
-                        <TableHead>{m.status === "DALAM PERJALANAN" && canTujuan ? "Konfirmasi Terima" : "Status"}</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {m.items.map((it) => {
-                        const dec = keputusan[it.id] ?? { aksi: "terima", alasan: "" };
-                        const showConfirm = m.status === "DALAM PERJALANAN" && canTujuan && it.status_item === "Dalam Perjalanan";
-                        return (
-                          <TableRow key={it.id} className={it.status_item === "Dibatalkan" ? "opacity-60" : ""}>
-                            <TableCell className="whitespace-nowrap">
-                              <div className="font-mono text-xs">{it.no_stok}</div>
-                              {it.diganti_dari_no_stok && (
-                                <div className="mt-1 space-y-0.5">
-                                  <span className="inline-flex rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-amber-900">
-                                    Ganti dr {it.diganti_dari_no_stok}
-                                  </span>
-                                  {it.alasan_ganti && <div className="max-w-[190px] whitespace-normal text-[10px] italic text-amber-800">{it.alasan_ganti}</div>}
-                                </div>
-                              )}
-                            </TableCell>
+              {m.request_items.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-muted-foreground">Daftar Barang Diminta ({m.request_items.length} baris)</div>
+                  <div className="overflow-hidden rounded-lg border">
+                    <Table className="[&_td]:py-1.5">
+                      <TableHeader className="bg-muted/30 [&_th]:h-8 [&_th]:text-xs">
+                        <TableRow>
+                          <TableHead>Barang</TableHead>
+                          <TableHead className="w-24 text-right">{hasReqOutcome ? "Kirim / Minta" : "Qty"}</TableHead>
+                          {hasAnyRef && <TableHead>Ref No. Stok</TableHead>}
+                          <TableHead>{hasReqOutcome ? "Hasil / Alasan" : "Catatan"}</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {m.request_items.map((r, i) => (
+                          <TableRow key={`${r.tipe_id}-${i}`}>
                             <TableCell>
-                              <div className="text-sm font-medium">{it.merk_nama} {it.seri_barang} {it.warna}</div>
-                              {it.keterangan_spek && <div className="text-xs text-muted-foreground">{it.keterangan_spek}</div>}
+                              <div className="text-sm font-medium">{r.merk_nama} {r.seri_barang}</div>
+                              {r.keterangan_spek && <div className="text-xs text-muted-foreground">{r.keterangan_spek}</div>}
                             </TableCell>
+                            <TableCell className="tnum text-right text-sm font-semibold">
+                              {hasReqOutcome ? `${r.qty_dikirim ?? 0} / ${r.qty}` : r.qty}
+                            </TableCell>
+                            {hasAnyRef && <TableCell className="font-mono text-xs">{r.no_stok_ref || "-"}</TableCell>}
                             <TableCell className="text-xs">
-                              <span className="font-mono font-semibold">{it.supplier_kode || "-"}</span>
-                              {it.supplier_nama && <div className="text-muted-foreground">{it.supplier_nama}</div>}
-                            </TableCell>
-                            <TableCell className="text-xs">{it.lokasi_asal_nama || "-"}</TableCell>
-                            <TableCell>
-                              {labelCetakBadge(it.status_cetak_sekarang)}
-                            </TableCell>
-                            <TableCell className="min-w-[200px]">
-                              {showConfirm ? (
-                                <div className="space-y-1.5">
-                                  <div className="flex gap-1">
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      variant={dec.aksi === "terima" ? "default" : "outline"}
-                                      onClick={() => setKeputusan((p) => ({ ...p, [it.id]: { aksi: "terima", alasan: "" } }))}
-                                      data-testid={`terima-ok-${it.no_stok}`}
-                                    >
-                                      Terima
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      variant={dec.aksi === "batal" ? "destructive" : "outline"}
-                                      onClick={() => setKeputusan((p) => ({ ...p, [it.id]: { aksi: "batal", alasan: p[it.id]?.alasan ?? "" } }))}
-                                      data-testid={`terima-batal-${it.no_stok}`}
-                                    >
-                                      Batal
-                                    </Button>
-                                  </div>
-                                  {dec.aksi === "batal" && (
-                                    <Input
-                                      value={dec.alasan}
-                                      onChange={(e) => setKeputusan((p) => ({ ...p, [it.id]: { aksi: "batal", alasan: e.target.value } }))}
-                                      placeholder="Wajib isi alasan batal..."
-                                      className="h-7 text-xs"
-                                      data-testid={`terima-alasan-${it.no_stok}`}
-                                    />
+                              {hasReqOutcome ? (
+                                <div className="space-y-1">
+                                  <span className={`inline-flex rounded border px-1.5 py-0.5 text-[10px] font-semibold ${reqStatusCls(r.status_req)}`}>
+                                    {r.status_req || "-"}
+                                  </span>
+                                  {(r.diganti_ke ?? []).map((g, gi) => (
+                                    <div key={gi} className="text-[11px] text-amber-800">
+                                      Ganti ke <span className="font-mono font-semibold">{g.no_stok}</span> ({g.alasan})
+                                    </div>
+                                  ))}
+                                  {r.alasan_tolak && (
+                                    <div className="text-[11px] text-rose-700">
+                                      Tidak dikirim ({r.qty_ditolak ?? r.qty}): {r.alasan_tolak}
+                                    </div>
                                   )}
                                 </div>
                               ) : (
-                                <div>
-                                  <Pill tone={it.status_item === "Diterima" ? "Ready" : it.status_item === "Dibatalkan" ? "Dibatalkan" : "Dialokasikan"}>
-                                    {it.status_item}
-                                  </Pill>
-                                  {it.alasan_batal && <div className="mt-1 text-[11px] text-rose-700">{it.alasan_batal}</div>}
-                                </div>
+                                <span className="text-muted-foreground">{r.catatan || "-"}</span>
                               )}
                             </TableCell>
                           </TableRow>
-                        );
-                      })}
-                    </TableBody>
-                  </Table>
-                </div>
-
-                {m.status === "DALAM PERJALANAN" && canTujuan && (
-                  <div className="space-y-2 rounded-lg border bg-muted/20 p-3">
-                    <div className="space-y-1">
-                      <Label className="text-xs">Catatan penerimaan (opsional)</Label>
-                      <Input value={catatanTerima} onChange={(e) => setCatatanTerima(e.target.value)} placeholder="Contoh: barang mulus, dus lengkap..." className="bg-white" />
-                    </div>
-                    <DialogFooter className="gap-2">
-                      {missingAlasan && <span className="mr-auto text-xs text-rose-700">Lengkapi alasan batal untuk semua unit yang ditandai Batal.</span>}
-                      <Button
-                        type="button"
-                        disabled={missingAlasan || terimaMut.isPending}
-                        onClick={() => terimaMut.mutate()}
-                        data-testid="mutasi-terima-submit"
-                      >
-                        <ClipboardCheck className="size-4" />
-                        {terimaMut.isPending ? "Menyimpan..." : `Simpan Penerimaan (${inTransitItems.length - batalCount} Terima${batalCount > 0 ? `, ${batalCount} Batal` : ""})`}
-                      </Button>
-                    </DialogFooter>
+                        ))}
+                      </TableBody>
+                    </Table>
                   </div>
+                </div>
+              )}
+
+              {m.items.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-semibold text-foreground">
+                        {barangGroups.length} tipe &middot; {m.items.length} unit
+                      </span>
+                      {hasNonTransitStatus && !isConfirming && (
+                        <span className="text-muted-foreground">
+                          ({diterimaTotal} diterima{dibatalkanTotal > 0 ? ` ? ${dibatalkanTotal} batal` : ""})
+                        </span>
+                      )}
+                      {isConfirming && (
+                        <span className="text-muted-foreground">
+                          &middot; Diterima masuk ke <b>Toko {m.cabang_tujuan?.kode_cabang} (Ready)</b>
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {highlightTipeId && (
+                        <button
+                          type="button"
+                          onClick={() => setHighlightTipeId(null)}
+                          className="inline-flex items-center gap-0.5 text-[11px] font-medium text-sky-700 hover:underline"
+                        >
+                          <X className="size-3" /> Lepas sorotan
+                        </button>
+                      )}
+                      <div className="flex rounded-md border p-0.5">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={viewMode === "lokasi" ? "default" : "ghost"}
+                          className="h-6 px-2 text-[11px]"
+                          onClick={() => setViewMode("lokasi")}
+                          data-testid="mutasi-view-lokasi"
+                        >
+                          Per Lokasi
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={viewMode === "barang" ? "default" : "ghost"}
+                          className="h-6 px-2 text-[11px]"
+                          onClick={() => setViewMode("barang")}
+                          data-testid="mutasi-view-barang"
+                        >
+                          Per Barang
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {barangGroups.map((g) => {
+                      const active = highlightTipeId === g.tipe_id;
+                      return (
+                        <button
+                          key={g.tipe_id}
+                          type="button"
+                          onClick={() => onChipClick(g.tipe_id)}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors ${
+                            active
+                              ? "border-sky-400 bg-sky-100 text-sky-950"
+                              : "bg-muted/30 text-foreground hover:bg-muted/70"
+                          }`}
+                        >
+                          <span className="font-medium">{g.nama}</span>
+                          <span className="tnum font-bold">{g.items.length}</span>
+                          {g.suppliers.length > 1 && (
+                            <span className="font-mono text-[10px] text-muted-foreground">
+                              ({g.suppliers.map(([k, c]) => `${k}: ${c}`).join(" ? ")})
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {isConfirming && batalCount > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs">
+                      <span className="font-medium text-amber-900">{batalCount} unit ditandai Batal - isi alasan sekaligus:</span>
+                      <Input
+                        value={bulkAlasan}
+                        onChange={(e) => setBulkAlasan(e.target.value)}
+                        placeholder="Contoh: salah ambil supplier (Atlanta vs Candi)"
+                        className="h-7 max-w-xs bg-white text-xs"
+                      />
+                      <Button type="button" size="xs" variant="outline" onClick={applyBulkAlasan}>Terapkan ke Semua Batal</Button>
+                    </div>
+                  )}
+
+                  <div className="overflow-hidden rounded-lg border bg-card">
+                    <Table
+                      containerClassName="max-h-[58vh] min-h-[200px] overflow-y-auto"
+                      className="[&_td]:py-1.5"
+                    >
+                      <TableHeader className="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_0_var(--border)] [&_th]:h-8 [&_th]:bg-card [&_th]:text-xs">
+                        <TableRow>
+                          <TableHead>No. Stok</TableHead>
+                          <TableHead>Barang</TableHead>
+                          <TableHead>Supplier</TableHead>
+                          {showLokasiCol && <TableHead>Asal Lokasi</TableHead>}
+                          <TableHead>Label</TableHead>
+                          {showStatusCol && <TableHead>{isConfirming ? "Konfirmasi Terima" : "Status"}</TableHead>}
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {viewMode === "lokasi"
+                          ? lokasiGroups.map((grp) => (
+                              <Fragment key={grp.key}>
+                                <TableRow className="bg-muted/50 hover:bg-muted/50">
+                                  <TableCell colSpan={unitColSpan} className="py-1.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className="font-semibold text-foreground">{grp.nama}</span>
+                                        <span className="tnum rounded bg-background px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-border">
+                                          {grp.items.length} unit
+                                        </span>
+                                        {grp.belumCetakIds.length > 0 && (
+                                          <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                                            {grp.belumCetakIds.length} blm cetak
+                                          </span>
+                                        )}
+                                      </div>
+                                      {grp.belumCetakIds.length > 0 && (
+                                        <Button
+                                          type="button"
+                                          size="xs"
+                                          variant="outline"
+                                          className="h-6 bg-white px-2 text-[10px] font-medium text-amber-900 hover:bg-amber-50"
+                                          onClick={() => openPrint(`/cetak/label?ids=${encodeURIComponent(grp.belumCetakIds.join(","))}`)}
+                                        >
+                                          <Printer className="size-3" /> Cetak {grp.belumCetakIds.length}
+                                        </Button>
+                                      )}
+                                    </div>
+                                  </TableCell>
+                                </TableRow>
+                                {grp.items.map(renderUnitRow)}
+                              </Fragment>
+                            ))
+                          : barangGroups.map((grp) => {
+                              const groupBatalCount = grp.inTransitIds.filter(
+                                (id) => (keputusan[id]?.aksi ?? "terima") === "batal",
+                              ).length;
+                              const allGroupBatal = grp.inTransitIds.length > 0 && groupBatalCount === grp.inTransitIds.length;
+                              return (
+                                <Fragment key={grp.tipe_id}>
+                                  <TableRow className="bg-muted/50 hover:bg-muted/50">
+                                    <TableCell colSpan={unitColSpan} className="py-1.5">
+                                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span className="font-semibold text-foreground">{grp.nama}</span>
+                                          <span className="tnum rounded bg-background px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-border">
+                                            {grp.items.length} unit
+                                          </span>
+                                          {grp.suppliers.map(([k, cnt]) => (
+                                            <span
+                                              key={k}
+                                              className="rounded border border-border/80 bg-background px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                                            >
+                                              {k}: <b className="text-foreground">{cnt}</b>
+                                            </span>
+                                          ))}
+                                          {groupBatalCount > 0 && (
+                                            <span className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-800">
+                                              {groupBatalCount} batal
+                                            </span>
+                                          )}
+                                        </div>
+                                        {isConfirming && grp.inTransitIds.length > 0 && (
+                                          <Button
+                                            type="button"
+                                            size="xs"
+                                            variant="outline"
+                                            className={`h-6 bg-white px-2 text-[10px] font-medium ${
+                                              allGroupBatal
+                                                ? "border-emerald-300 text-emerald-800 hover:bg-emerald-50"
+                                                : "border-rose-200 text-rose-700 hover:bg-rose-50"
+                                            }`}
+                                            onClick={() => toggleGroupKeputusan(grp.inTransitIds, allGroupBatal ? "terima" : "batal")}
+                                          >
+                                            {allGroupBatal ? "Terima semua" : "Batal semua"}
+                                          </Button>
+                                        )}
+                                      </div>
+                                    </TableCell>
+                                  </TableRow>
+                                  {grp.items.map(renderUnitRow)}
+                                </Fragment>
+                              );
+                            })}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        {isConfirming && (
+          <DialogFooter className="shrink-0 items-center gap-2 border-t bg-background px-5 py-2.5 sm:flex-row sm:justify-between">
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-1">
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                <span className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-emerald-800">
+                  {inTransitItems.length - batalCount} Terima
+                </span>
+                {batalCount > 0 && (
+                  <span className="rounded border border-rose-300 bg-rose-50 px-2 py-0.5 text-rose-800">
+                    {batalCount} Batal
+                  </span>
                 )}
               </div>
-            )}
-          </div>
+              <Input
+                value={catatanTerima}
+                onChange={(e) => setCatatanTerima(e.target.value)}
+                placeholder="Catatan penerimaan (opsional)..."
+                className="h-8 min-w-[200px] flex-1 text-xs sm:max-w-xs"
+              />
+              {missingAlasan && (
+                <span className="text-[11px] font-medium text-rose-700">Lengkapi alasan unit Batal.</span>
+              )}
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              disabled={missingAlasan || terimaMut.isPending}
+              onClick={() => terimaMut.mutate()}
+              data-testid="mutasi-terima-submit"
+              className="w-full sm:w-auto"
+            >
+              <ClipboardCheck className="size-4" />
+              {terimaMut.isPending
+                ? "Menyimpan..."
+                : `Simpan Penerimaan (${inTransitItems.length - batalCount}${batalCount > 0 ? ` / ${batalCount} batal` : ""})`}
+            </Button>
+          </DialogFooter>
         )}
       </DialogContent>
     </Dialog>
@@ -739,6 +1082,11 @@ function DetailDialog({
 export default function Mutasi() {
   const qc = useQueryClient();
   const { cabangId, isKasir, isOwner } = useCabang();
+  useStokSync((payload) => {
+    if (payload.type === "labels-printed") {
+      qc.invalidateQueries({ queryKey: ["mutasi"] });
+    }
+  });
   const allCabs = (useMaster<CabangItem>("cabang").data ?? []).filter((c) => c.aktif);
   const otherCabs = useMemo(() => allCabs.filter((c) => c.id !== cabangId), [allCabs, cabangId]);
 
@@ -1035,6 +1383,60 @@ export default function Mutasi() {
   }, [kirimSel, allKirimUnitsMap]);
 
   const kirimBelumCetak = selectedUnitsInfo.filter((u) => u.status_cetak === "Belum Dicetak").length;
+
+  const selectedSummary = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        tipe_id: string;
+        nama: string;
+        count: number;
+        belumCetak: number;
+        unitIds: string[];
+        suppliers: Map<string, number>;
+      }
+    >();
+    for (const u of selectedUnitsInfo) {
+      let g = map.get(u.tipe_id);
+      if (!g) {
+        g = {
+          tipe_id: u.tipe_id,
+          nama: `${u.merk_nama ?? ""} ${u.seri_barang}`.trim() || u.no_stok,
+          count: 0,
+          belumCetak: 0,
+          unitIds: [],
+          suppliers: new Map(),
+        };
+        map.set(u.tipe_id, g);
+      }
+      g.count += 1;
+      g.unitIds.push(u.id);
+      if (u.status_cetak === "Belum Dicetak") g.belumCetak += 1;
+      const sup = (u.supplier_kode || "-").trim();
+      g.suppliers.set(sup, (g.suppliers.get(sup) ?? 0) + 1);
+    }
+    return Array.from(map.values())
+      .map((g) => ({
+        ...g,
+        supplierList: Array.from(g.suppliers.entries()).sort((a, b) => a[0].localeCompare(b[0])),
+      }))
+      .sort((a, b) => a.nama.localeCompare(b.nama));
+  }, [selectedUnitsInfo]);
+
+  const kirimMissingCount = Math.max(kirimSel.length - selectedUnitsInfo.length, 0);
+  const visibleKirimIds = useMemo(() => new Set(kirimUnits.map((u) => u.id)), [kirimUnits]);
+  const kirimHiddenCount = useMemo(
+    () => kirimSel.filter((id) => !visibleKirimIds.has(id)).length,
+    [kirimSel, visibleKirimIds],
+  );
+
+  const removeTipeFromKirim = (unitIds: string[]) => {
+    const rm = new Set(unitIds);
+    setKirimSel((prev) => prev.filter((id) => !rm.has(id)));
+    if (lastKirimAnchorRef.current && rm.has(lastKirimAnchorRef.current)) {
+      lastKirimAnchorRef.current = null;
+    }
+  };
 
   const submitRequest = useMutation({
     mutationFn: () =>
@@ -1380,9 +1782,9 @@ export default function Mutasi() {
           {otherCabs.length === 0 ? (
             <div className="rounded-lg border bg-card p-6 text-sm text-muted-foreground">Belum ada cabang lain yang aktif.</div>
           ) : (
-            <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center gap-2">
+            <div className="grid items-start gap-4 lg:grid-cols-[1fr_340px]">
+              <div className="min-w-0 space-y-3">
+                <div className="sticky top-14 z-[15] -mx-1 flex flex-wrap items-center gap-2 bg-background/95 px-1 py-2 backdrop-blur">
                   <div className="w-56">
                     <Select value={reqAsalId} onValueChange={(v) => { setReqAsalId(String(v)); setReqLok("__all__"); setReqSup("__all__"); setReqCart([]); }}>
                       <SelectTrigger data-testid="req-asal-select">
@@ -1421,9 +1823,9 @@ export default function Mutasi() {
                   </Select>
                 </div>
 
-                <div className="rounded-lg border bg-card">
-                  <Table>
-                    <TableHeader>
+                <div className="overflow-hidden rounded-lg border bg-card">
+                  <Table containerClassName="max-h-[calc(100vh-12rem)] min-h-[260px] overflow-y-auto">
+                    <TableHeader className="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_0_var(--border)] [&_th]:bg-card">
                       <TableRow>
                         <TableHead>Barang (Tipe)</TableHead>
                         <TableHead>Stok Tersedia</TableHead>
@@ -1508,7 +1910,7 @@ export default function Mutasi() {
                 </p>
               </div>
 
-              <div className="h-fit space-y-3 rounded-lg border bg-card p-4">
+              <div className="flex flex-col space-y-3 rounded-lg border bg-card p-4 lg:sticky lg:top-[4.25rem] lg:max-h-[calc(100vh-5rem)] lg:overflow-y-auto">
                 <div className="font-semibold">
                   Keranjang Request ({reqCart.length} tipe{totalReqCartQty > 0 ? `, ${totalReqCartQty} unit` : ""})
                 </div>
@@ -1768,9 +2170,9 @@ export default function Mutasi() {
                 </div>
               )}
 
-              <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center gap-2">
+              <div className="grid items-start gap-4 lg:grid-cols-[1fr_340px]">
+                <div className="min-w-0 space-y-3">
+                  <div className="sticky top-14 z-[15] -mx-1 flex flex-wrap items-center gap-2 bg-background/95 px-1 py-2 backdrop-blur">
                     <div className="relative min-w-[220px] flex-1">
                       <Search className="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                       <Input value={kirimQ} onChange={(e) => setKirimQ(e.target.value)} placeholder="Scan / cari no. stok, merk, seri, supplier..." className="pl-8" data-testid="kirim-search" />
@@ -1803,9 +2205,9 @@ export default function Mutasi() {
                     )}
                   </div>
 
-                  <div className="rounded-lg border bg-card">
-                    <Table>
-                      <TableHeader>
+                  <div className="overflow-hidden rounded-lg border bg-card">
+                    <Table containerClassName="max-h-[calc(100vh-12.5rem)] min-h-[280px] overflow-y-auto">
+                      <TableHeader className="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_0_var(--border)] [&_th]:bg-card">
                         <TableRow>
                           <TableHead className="w-10" />
                           <TableHead>No. Stok</TableHead>
@@ -1914,60 +2316,135 @@ export default function Mutasi() {
                   </div>
                 </div>
 
-                <div className="h-fit space-y-3 rounded-lg border bg-card p-4">
-                  <div className="font-semibold">Surat Jalan ({kirimSel.length} unit)</div>
-                  <div className="text-xs text-muted-foreground">Asal: <b>{cabLabel(activeReq ? activeReq.cabang_asal_id : cabangId)}</b></div>
-                  <div className="space-y-1">
-                    <Label className="text-xs">Cabang Tujuan</Label>
-                    <Select value={activeReq ? activeReq.cabang_tujuan_id : kirimTujuanId} onValueChange={(v) => setKirimTujuanId(String(v))} disabled={!!activeReq}>
-                      <SelectTrigger data-testid="kirim-tujuan-select">
-                        <SelectValue>{(v) => cabLabel(String(v))}</SelectValue>
-                      </SelectTrigger>
-                      <SelectContent>
-                        {otherCabs.map((c) => <SelectItem key={c.id} value={c.id}>{c.kode_cabang} - {c.nama_cabang}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs">Nama Supir / Kurir (opsional)</Label>
-                    <Input value={namaSupir} onChange={(e) => setNamaSupir(e.target.value)} placeholder="Contoh: Joko" data-testid="kirim-supir" />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs">Catatan Surat Jalan (opsional)</Label>
-                    <Textarea rows={2} value={kirimCatatan} onChange={(e) => setKirimCatatan(e.target.value)} placeholder="Contoh: titip sekalian kabel..." />
-                  </div>
-                  {kirimBelumCetak > 0 && (
-                    <div className="rounded border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900">
-                      <b>{kirimBelumCetak} unit Belum Dicetak labelnya.</b> Setelah Surat Jalan dibuat, label tetap berstatus Belum Dicetak (bisa dicetak sekarang dari TL atau mandiri di TB).
+                <div className="flex flex-col rounded-lg border bg-card p-3.5 shadow-sm lg:sticky lg:top-[4.25rem] lg:max-h-[calc(100vh-5rem)]">
+                  <div className="shrink-0 border-b pb-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-sm font-semibold">
+                        Surat Jalan (
+                        {selectedSummary.length > 0 ? `${selectedSummary.length} tipe ? ` : ""}
+                        {kirimSel.length} unit)
+                      </div>
+                      {kirimSel.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => { setKirimSel([]); lastKirimAnchorRef.current = null; }}
+                          className="shrink-0 text-[11px] font-medium text-rose-700 hover:underline"
+                        >
+                          Kosongkan
+                        </button>
+                      )}
                     </div>
-                  )}
-                  <div className="rounded border bg-muted/30 p-2 text-[11px] text-muted-foreground">
-                    Unit yang dipilih langsung dikunci <b>Dalam Perjalanan Mutasi</b> (tidak bisa terjual sebelum diterima cabang tujuan). Tanpa perlu PIN Owner.
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                      <span>Asal: <b>{cabLabel(activeReq ? activeReq.cabang_asal_id : cabangId)}</b></span>
+                      {kirimHiddenCount > 0 && (
+                        <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-800">
+                          {kirimHiddenCount} di luar filter
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <Button
-                    className="w-full"
-                    disabled={kirimBlocked}
-                    onClick={() => submitKirim.mutate()}
-                    data-testid="kirim-submit"
-                  >
-                    <CheckCircle2 className="size-4" />
-                    {submitKirim.isPending ? "Memproses..." : `Kirim & Buat Surat Jalan (${kirimSel.length})`}
-                  </Button>
-                  {kirimSel.length === 0 && (
-                    <p className="text-center text-[11px] text-amber-800">
-                      Centang manual unit yang diambil di tabel kiri{activeReq ? " (baris biru = diminta)" : ""}.
-                    </p>
-                  )}
-                  {kirimSel.length > 0 && activeReq && reqEval.missingGanti.length > 0 && (
-                    <p className="text-center text-[11px] text-amber-800">
-                      Lengkapi alasan ganti unit di banner atas ({reqEval.missingGanti.join(", ")}).
-                    </p>
-                  )}
-                  {kirimSel.length > 0 && activeReq && reqEval.missingTolak.length > 0 && (
-                    <p className="text-center text-[11px] text-rose-700">
-                      Lengkapi alasan barang request yang kurang / tidak dikirim di banner atas.
-                    </p>
-                  )}
+
+                  <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto py-2.5 pr-1">
+                    {kirimSel.length === 0 ? (
+                      <div className="rounded border border-dashed px-2.5 py-2.5 text-center text-[11px] text-muted-foreground">
+                        Belum ada unit dipilih. Centang di tabel kiri{activeReq ? " (baris biru = diminta)" : ""}.
+                      </div>
+                    ) : (
+                      <div className="max-h-44 space-y-1.5 overflow-y-auto pr-0.5" data-testid="kirim-summary-list">
+                        {selectedSummary.map((g) => (
+                          <div key={g.tipe_id} className="rounded border bg-muted/20 px-2.5 py-1.5 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="min-w-0 truncate font-medium text-foreground" title={g.nama}>
+                                {g.nama}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <span className="tnum rounded bg-background px-1.5 py-0.5 text-[11px] font-bold ring-1 ring-border">
+                                  {g.count}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => removeTipeFromKirim(g.unitIds)}
+                                  className="rounded p-0.5 text-muted-foreground hover:bg-rose-50 hover:text-rose-700"
+                                  title={`Hapus semua ${g.nama}`}
+                                  aria-label={`Hapus ${g.nama}`}
+                                >
+                                  <X className="size-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
+                              {g.supplierList.map(([sup, cnt]) => (
+                                <span
+                                  key={sup}
+                                  className="rounded border border-border/80 bg-background px-1.5 py-0.5 font-mono text-muted-foreground"
+                                >
+                                  {sup}: <b className="text-foreground">{cnt}</b>
+                                </span>
+                              ))}
+                              {g.belumCetak > 0 && (
+                                <span className="text-amber-700">? {g.belumCetak} blm cetak</span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                        {kirimMissingCount > 0 && (
+                          <div className="px-1 text-[11px] text-muted-foreground">
+                            +{kirimMissingCount} unit lain (memuat detail...)
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="space-y-1">
+                      <Label className="text-xs">Cabang Tujuan</Label>
+                      <Select value={activeReq ? activeReq.cabang_tujuan_id : kirimTujuanId} onValueChange={(v) => setKirimTujuanId(String(v))} disabled={!!activeReq}>
+                        <SelectTrigger className="h-8 text-xs" data-testid="kirim-tujuan-select">
+                          <SelectValue>{(v) => cabLabel(String(v))}</SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          {otherCabs.map((c) => <SelectItem key={c.id} value={c.id}>{c.kode_cabang} - {c.nama_cabang}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Nama Supir / Kurir (opsional)</Label>
+                      <Input className="h-8 text-xs" value={namaSupir} onChange={(e) => setNamaSupir(e.target.value)} placeholder="Contoh: Joko" data-testid="kirim-supir" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Catatan Surat Jalan (opsional)</Label>
+                      <Textarea rows={2} className="min-h-[54px] text-xs" value={kirimCatatan} onChange={(e) => setKirimCatatan(e.target.value)} placeholder="Contoh: titip sekalian kabel..." />
+                    </div>
+                  </div>
+
+                  <div className="shrink-0 space-y-2 border-t pt-2.5">
+                    {kirimBelumCetak > 0 && (
+                      <div className="rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] leading-snug text-amber-900">
+                        <b>{kirimBelumCetak} unit Belum Dicetak.</b> Tetap bisa dicetak dari TL atau TB setelah SJ dibuat.
+                      </div>
+                    )}
+                    <div className="text-[11px] leading-snug text-muted-foreground">
+                      Unit langsung dikunci <b>Dalam Perjalanan</b> (tanpa PIN Owner).
+                    </div>
+                    <Button
+                      className="w-full"
+                      disabled={kirimBlocked}
+                      onClick={() => submitKirim.mutate()}
+                      data-testid="kirim-submit"
+                    >
+                      <CheckCircle2 className="size-4" />
+                      {submitKirim.isPending ? "Memproses..." : `Kirim & Buat Surat Jalan (${kirimSel.length})`}
+                    </Button>
+                    {kirimSel.length > 0 && activeReq && reqEval.missingGanti.length > 0 && (
+                      <p className="text-center text-[11px] text-amber-800">
+                        Lengkapi alasan ganti unit di banner atas ({reqEval.missingGanti.join(", ")}).
+                      </p>
+                    )}
+                    {kirimSel.length > 0 && activeReq && reqEval.missingTolak.length > 0 && (
+                      <p className="text-center text-[11px] text-rose-700">
+                        Lengkapi alasan barang request yang kurang / tidak dikirim di banner atas.
+                      </p>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>

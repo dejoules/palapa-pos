@@ -5,6 +5,7 @@ import JsBarcode from "jsbarcode";
 import { Toaster, toast } from "sonner";
 import { Printer } from "lucide-react";
 import { apiPost, errMsg } from "@/lib/api";
+import { emitStokSync } from "@/lib/hooks";
 import { usePinRetry } from "@/components/PinDialog";
 import { rupiah } from "@/lib/format";
 import type { LabelRow } from "@/lib/types";
@@ -30,7 +31,7 @@ export default function CetakLabel() {
 
   const m = useMutation({
     mutationFn: () => withPin((pin, alasan) => apiPost<LabelRow[]>("/stok/label", { ids, owner_pin: pin, alasan }), { needAlasan: true }),
-    onSuccess: (r) => { if (r) { setLabels(r); setTimeout(() => window.print(), 300); } },
+    onSuccess: (r) => { if (r) { setLabels(r); emitStokSync("labels-printed", r.map((x) => x.id)); setTimeout(() => window.print(), 300); } },
     onError: (e) => toast.error(errMsg(e)),
   });
 
