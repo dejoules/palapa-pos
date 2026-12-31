@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -767,6 +767,8 @@ export default function Mutasi() {
   const [tolakAlasan, setTolakAlasan] = useState<Record<number, string>>({});
   const [tolakReqOpen, setTolakReqOpen] = useState(false);
   const [tolakReqText, setTolakReqText] = useState("");
+  const lastKirimAnchorRef = useRef<string | null>(null);
+  const kirimShiftRef = useRef(false);
 
   useEffect(() => {
     if (otherCabs.length && !otherCabs.some((c) => c.id === reqAsalId)) {
@@ -1076,6 +1078,8 @@ export default function Mutasi() {
       if (r.jumlah_req_tolak) extra.push(`${r.jumlah_req_tolak} baris req ditolak/kurang`);
       toast.success(`Surat Jalan ${r.no_dokumen} dibuat${extra.length ? ` (${extra.join(", ")})` : ""}`);
       setKirimSel([]);
+      lastKirimAnchorRef.current = null;
+      kirimShiftRef.current = false;
       setNamaSupir("");
       setKirimCatatan("");
       setGantiAlasan({});
@@ -1132,8 +1136,56 @@ export default function Mutasi() {
     });
   };
 
-  const toggleKirimUnit = (id: string) =>
+  const toggleKirimUnit = (id: string, useShift = false) => {
+    const shift = useShift || kirimShiftRef.current;
+    kirimShiftRef.current = false;
+    if (shift && lastKirimAnchorRef.current) {
+      const startIdx = kirimUnits.findIndex((u) => u.id === lastKirimAnchorRef.current);
+      const endIdx = kirimUnits.findIndex((u) => u.id === id);
+      if (startIdx >= 0 && endIdx >= 0) {
+        const lo = Math.min(startIdx, endIdx);
+        const hi = Math.max(startIdx, endIdx);
+        const rangeIds = kirimUnits.slice(lo, hi + 1).map((u) => u.id);
+        window.getSelection()?.removeAllRanges();
+        setKirimSel((prev) => {
+          const shouldCheck = !prev.includes(id);
+          if (shouldCheck) {
+            const next = new Set(prev);
+            for (const rid of rangeIds) next.add(rid);
+            return Array.from(next);
+          }
+          const rm = new Set(rangeIds);
+          return prev.filter((x) => !rm.has(x));
+        });
+        lastKirimAnchorRef.current = id;
+        return;
+      }
+    }
+    lastKirimAnchorRef.current = id;
     setKirimSel((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const pilihSisaTipe = (tipeId: string, kurang: number) => {
+    if (kurang <= 0) return;
+    const kandidat = kirimUnits
+      .filter((u) => u.tipe_id === tipeId && !kirimSel.includes(u.id))
+      .slice(0, kurang);
+    if (kandidat.length === 0) {
+      toast.info("Tidak ada unit sisa yang cocok dengan filter lokasi / pencarian saat ini.");
+      return;
+    }
+    setKirimSel((prev) => {
+      const next = new Set(prev);
+      for (const u of kandidat) next.add(u.id);
+      return Array.from(next);
+    });
+    lastKirimAnchorRef.current = kandidat[kandidat.length - 1].id;
+    if (kandidat.length < kurang) {
+      toast.warning(`Hanya ${kandidat.length} unit tersedia di tampilan ini (kurang ${kurang - kandidat.length}).`);
+    } else {
+      toast.success(`${kandidat.length} unit dipilih`);
+    }
+  };
 
   const clearActiveReq = () => {
     setActiveReq(null);
@@ -1141,6 +1193,8 @@ export default function Mutasi() {
     setTolakAlasan({});
     setTolakReqOpen(false);
     setTolakReqText("");
+    lastKirimAnchorRef.current = null;
+    kirimShiftRef.current = false;
   };
 
   const handleProsesRequest = (m: MutasiDetail) => {
@@ -1149,6 +1203,8 @@ export default function Mutasi() {
     setKirimQ("");
     setKirimLok("__all__");
     setKirimSel([]);
+    lastKirimAnchorRef.current = null;
+    kirimShiftRef.current = false;
     setGantiAlasan({});
     setTolakAlasan({});
     setTolakReqOpen(false);
@@ -1647,6 +1703,18 @@ export default function Mutasi() {
                                   {row.qtyDikirim === 0 ? "Belum dipilih" : `Kurang ${row.qtyDitolak}`} ({row.qtyDikirim}/{row.qty})
                                 </span>
                               )}
+                              {row.qtyDitolak > 0 && !row.req.no_stok_ref && (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  className="h-5 bg-white px-1.5 text-[10px] font-semibold text-sky-900 hover:bg-sky-50"
+                                  onClick={() => pilihSisaTipe(row.req.tipe_id, row.qtyDitolak)}
+                                  data-testid={`kirim-auto-pick-${row.idx}`}
+                                >
+                                  + Pilih {row.qtyDitolak} teratas
+                                </Button>
+                              )}
                             </div>
                           </div>
 
@@ -1720,6 +1788,21 @@ export default function Mutasi() {
                     </Select>
                   </div>
 
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                    <span>
+                      Tip: Klik 1 unit, lalu tahan <kbd className="rounded border bg-muted px-1 py-0.5 font-mono text-[10px] font-semibold text-foreground">Shift</kbd> + Klik unit lain untuk pilih / batal pilih berurutan.
+                    </span>
+                    {kirimSel.length > 0 && (
+                      <button
+                        type="button"
+                        className="font-medium text-rose-700 hover:underline"
+                        onClick={() => { setKirimSel([]); lastKirimAnchorRef.current = null; }}
+                      >
+                        Kosongkan pilihan ({kirimSel.length})
+                      </button>
+                    )}
+                  </div>
+
                   <div className="rounded-lg border bg-card">
                     <Table>
                       <TableHeader>
@@ -1762,9 +1845,21 @@ export default function Mutasi() {
                                   : "";
 
                           return (
-                            <TableRow key={u.id} className={`cursor-pointer transition-colors ${rowCls}`} onClick={() => toggleKirimUnit(u.id)}>
+                            <TableRow
+                              key={u.id}
+                              className={`cursor-pointer transition-colors ${rowCls}`}
+                              onMouseDown={(e) => {
+                                kirimShiftRef.current = e.shiftKey;
+                                if (e.shiftKey) e.preventDefault();
+                              }}
+                              onClick={(e) => toggleKirimUnit(u.id, e.shiftKey)}
+                            >
                               <TableCell onClick={(e) => e.stopPropagation()}>
-                                <Checkbox checked={checked} onCheckedChange={() => toggleKirimUnit(u.id)} data-testid={`kirim-check-${u.no_stok}`} />
+                                <Checkbox
+                                  checked={checked}
+                                  onCheckedChange={() => toggleKirimUnit(u.id, kirimShiftRef.current)}
+                                  data-testid={`kirim-check-${u.no_stok}`}
+                                />
                               </TableCell>
                               <TableCell className="whitespace-nowrap">
                                 <div className="font-mono text-xs">{u.no_stok}</div>
