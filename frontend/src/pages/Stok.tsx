@@ -195,6 +195,8 @@ const LEDGER_PAGE = 200;
 const LEDGER_JENIS_OPTS = [
   { value: "", label: "Semua jenis" },
   { value: "PINDAH_GUDANG", label: "Pindah Gudang" },
+  { value: "MUTASI_KELUAR", label: "Mutasi Cabang Keluar" },
+  { value: "MUTASI_MASUK", label: "Mutasi Cabang Masuk" },
   { value: "AMBIL_GUDANG", label: "Ambil Barang" },
   { value: "PENJUALAN", label: "Penjualan" },
   { value: "STOK_MASUK", label: "Stok Masuk" },
@@ -204,6 +206,8 @@ const LEDGER_JENIS_OPTS = [
 
 function ledgerJenisLabel(jenis: string): string {
   if (jenis === "PINDAH_GUDANG") return "Pindah Gudang";
+  if (jenis === "MUTASI_KELUAR") return "Mutasi Cabang Keluar";
+  if (jenis === "MUTASI_MASUK") return "Mutasi Cabang Masuk";
   if (jenis === "AMBIL_GUDANG" || jenis.startsWith("AMBIL_GUDANG_")) return "Ambil Barang";
   if (jenis === "PENJUALAN") return "Penjualan";
   if (jenis === "PENJUALAN_GUDANG") return "Penjualan Gudang";

@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { NavLink, Navigate, Outlet, useLocation } from "react-router-dom";
 import { Show, UserButton, useAuth } from "@clerk/react";
-import { BarChart3, Boxes, ClipboardList, Database, Loader2, ReceiptText, Settings, ShoppingCart, Truck, Users, Wallet } from "lucide-react";
+import { ArrowLeftRight, BarChart3, Boxes, ClipboardList, Database, Loader2, ReceiptText, Settings, ShoppingCart, Truck, Users, Wallet } from "lucide-react";
 import { setTokenGetter } from "@/lib/api";
 import { queryClient } from "@/lib/queryClient";
 import { CabangProvider, useCabang, useMe } from "@/lib/session";
@@ -59,10 +59,11 @@ function MemberGate({ children }: { children: React.ReactNode }) {
   );
 }
 
-const NAV = [
+const NAV: { to: string; label: string; icon: typeof ShoppingCart; perm?: string; owner?: boolean; nonKasir?: boolean }[] = [
   { to: "/pos", label: "Kasir", icon: ShoppingCart, perm: "pos" },
   { to: "/stok", label: "Stok", icon: Boxes },
   { to: "/ambil", label: "Ambil Barang", icon: Truck, perm: "ambil_barang" },
+  { to: "/mutasi", label: "Mutasi Cabang", icon: ArrowLeftRight, perm: "ambil_barang", nonKasir: true },
   { to: "/penjualan", label: "Riwayat Nota", icon: ReceiptText },
   { to: "/tutup-buku", label: "Tutup Buku", icon: Wallet, perm: "tutup_buku" },
   { to: "/master", label: "Master Data", icon: Database },
@@ -91,7 +92,7 @@ function BranchSwitcher() {
 function Shell() {
   const { me, can, isOwner } = useCabang();
   const loc = useLocation();
-  const items = NAV.filter((n) => (n.owner ? isOwner : n.perm ? can(n.perm) : true));
+  const items = NAV.filter((n) => (n.owner ? isOwner : n.nonKasir && me.user.role === "Kasir / Sales" ? false : n.perm ? can(n.perm) : true));
   useEffect(() => { window.scrollTo(0, 0); }, [loc.pathname]);
   return (
     <div className="min-h-screen bg-background">

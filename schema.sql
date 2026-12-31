@@ -1279,3 +1279,71 @@ alter table public.pengaturan_notifikasi enable row level security;
 
 grant select, insert, update, delete on table public.stok_minimum_cabang to service_role;
 grant select, insert, update, delete on table public.pengaturan_notifikasi to service_role;
+
+-- ==========================================================
+-- MODUL MUTASI CABANG + SURAT JALAN (MODE UNIT)
+-- ==========================================================
+create table if not exists public.mutasi_cabang (
+  id uuid primary key default gen_random_uuid(),
+  no_dokumen text not null unique,
+  no_request text,
+  cabang_asal_id uuid not null references public.master_cabang(id),
+  cabang_tujuan_id uuid not null references public.master_cabang(id),
+  status text not null check (status in ('DIMINTA', 'DALAM PERJALANAN', 'SEBAGIAN', 'DITERIMA', 'BATAL', 'DITOLAK')),
+  nama_supir text,
+  catatan text,
+  alasan_batal text,
+  request_items jsonb not null default '[]'::jsonb,
+  diminta_by uuid,
+  diminta_by_nama text,
+  diminta_at timestamptz,
+  dikirim_by uuid,
+  dikirim_by_nama text,
+  dikirim_at timestamptz,
+  diterima_by uuid,
+  diterima_by_nama text,
+  diterima_at timestamptz,
+  dibatalkan_by uuid,
+  dibatalkan_by_nama text,
+  dibatalkan_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check (cabang_asal_id <> cabang_tujuan_id)
+);
+create index if not exists ix_mutasi_cabang_asal on public.mutasi_cabang (cabang_asal_id, created_at desc);
+create index if not exists ix_mutasi_cabang_tujuan on public.mutasi_cabang (cabang_tujuan_id, created_at desc);
+create index if not exists ix_mutasi_cabang_status on public.mutasi_cabang (status);
+
+create table if not exists public.mutasi_item (
+  id uuid primary key default gen_random_uuid(),
+  mutasi_id uuid not null references public.mutasi_cabang(id) on delete cascade,
+  stok_unit_id uuid not null references public.stok_unit(id),
+  no_stok text not null,
+  tipe_id uuid not null references public.master_tipe(id),
+  merk_nama text,
+  seri_barang text not null,
+  keterangan_spek text,
+  warna text,
+  supplier_id uuid references public.master_supplier(id),
+  supplier_kode text,
+  supplier_nama text,
+  lokasi_asal_id uuid references public.master_lokasi(id),
+  lokasi_asal_nama text,
+  lokasi_asal_jenis text,
+  status_stok_asal text,
+  status_cetak_asal text,
+  status_item text not null default 'Dalam Perjalanan' check (status_item in ('Dalam Perjalanan', 'Diterima', 'Dibatalkan')),
+  alasan_batal text,
+  diganti_dari_no_stok text,
+  alasan_ganti text,
+  diterima_at timestamptz,
+  diterima_by uuid,
+  unique (mutasi_id, stok_unit_id)
+);
+create index if not exists ix_mutasi_item_mutasi on public.mutasi_item (mutasi_id);
+create index if not exists ix_mutasi_item_unit on public.mutasi_item (stok_unit_id);
+
+alter table public.mutasi_cabang enable row level security;
+alter table public.mutasi_item enable row level security;
+grant select, insert, update, delete on table public.mutasi_cabang to service_role;
+grant select, insert, update, delete on table public.mutasi_item to service_role;

@@ -14,7 +14,7 @@ try:  # launched as `backend.server` (the default)
 except ModuleNotFoundError:  # launched from inside backend/ as `server`
     from clerk_auth import clerk_router
 
-from routers import akun, kas, master, penjualan, stok
+from routers import akun, kas, master, mutasi, penjualan, stok
 
 # Data lives in Supabase PostgreSQL (see /app/schema.sql); MongoDB is not used by this app.
 app = FastAPI(title="Palapa POS")
@@ -26,7 +26,7 @@ async def root():
     return {"message": "Palapa POS API"}
 
 
-for r in (akun.router, master.router, stok.router, penjualan.router, kas.router):
+for r in (akun.router, master.router, stok.router, mutasi.router, penjualan.router, kas.router):
     api_router.include_router(r)
 
 app.include_router(clerk_router)  # /api/clerk/config and /api/__clerk/*
